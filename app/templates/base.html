@@ -19,11 +19,6 @@
     {% block head %}{% endblock %}
 </head>
 <body class="{% if show_chrome %}has-tabbar{% endif %} {% block body_class %}{% endblock %}">
-    <script>
-        try {
-            if (localStorage.getItem('layout-wide') === '1') document.body.classList.add('layout-wide');
-        } catch (e) {}
-    </script>
     {% if show_chrome %}
     <header class="header">
         <div class="header-inner">
@@ -61,7 +56,6 @@
                 <button type="button" class="theme-option" data-theme-option="light" title="Světlý režim">{{ icon('sun', 14) }}<span>Světlý</span></button>
                 <button type="button" class="theme-option" data-theme-option="dark" title="Tmavý režim">{{ icon('moon', 14) }}<span>Tmavý</span></button>
             </div>
-            <button type="button" class="theme-option footer-toggle" id="layout-wide-toggle" title="Širší stránka na velkém monitoru" aria-pressed="false">{{ icon('expand', 14) }}<span>Široká stránka</span></button>
             {% block footer %}{% endblock %}
         </div>
     </footer>

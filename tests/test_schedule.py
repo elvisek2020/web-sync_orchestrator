@@ -10,7 +10,7 @@ from app.apps.pairs import db as pairs_db
 from app.apps.pairs.state import load_overview
 from app.main import app
 from app.transfer import window as window_mod
-from app.transfer.runner import transfer_runner
+from app.transfer.runner import ActiveTransfer, TransferProgress, transfer_runner
 from app.transfer.scheduler import scheduler
 from app.transfer.window import Window, parse, set_window
 
@@ -214,3 +214,70 @@ def test_refresh_clears_direct_marks_and_schedule(temp_db):
     assert pairs_db.direct_for_pair(pid) == set()                              # Přímý přenos od nuly
     assert pairs_db.get_pair(pid)["scheduled"] == 0                            # plán zrušen (data se mohla změnit)
     assert not load_overview().get(pid).plan.comparison.direct
+
+
+def test_transfer_all_direct_queue_and_schedule(temp_db):
+    """Vše přenést přímo: všechny zahrnuté páry s lokálním zdrojem jeden po druhém (fronta), nebo do okna."""
+    from app.apps.pairs import direct_jobs
+    from app.scan.runner import runner
+
+    root = temp_db
+    ids = []
+    for name in ("A", "B", "C"):
+        write_file(root, f"src{name}/{name.lower()}.mkv", name.encode())
+        (root / f"tgt{name}").mkdir()
+        ids.append(pairs_db.save_pair(None, {"name": name, "source_host_id": None, "source_path": f"src{name}",
+                                             "target_host_id": None, "target_path": f"tgt{name}"}))
+        runner.start_pair(ids[-1])
+        wait_for_scans()
+    a, b, c = ids
+    pairs_db.set_on_disk(c, False)                                             # C není zahrnutý
+
+    with TestClient(app) as client:
+        page = client.get("/").text
+        assert "Vše přenést přímo?" in page and "u 2 párů" in page
+        assert 'data-confirm-alt-action="/prenest-vse-primo?naplanovat=1"' not in page      # bez okna jen hned
+        r = client.post("/prenest-vse-primo?naplanovat=1", follow_redirects=False)
+        assert "schedule_no_window" in r.headers["location"]
+
+        transfer_runner._active[999] = ActiveTransfer(1, 999, TransferProgress())         # jiný přímý přenos běží
+        try:
+            r = client.post("/prenest-vse-primo", follow_redirects=False)
+            assert "direct_all_queued" in r.headers["location"]
+            assert [p["id"] for p in pairs_db.queue("direct")] == [a, b]
+            assert pairs_db.direct_for_pair(a) == {"a.mkv"}                    # vše přesunuto do Přímý přenos
+            assert "Ve frontě přímého přenosu · 2. v pořadí" in client.get("/").text
+            assert "Ve frontě přímého přenosu · 1. v pořadí" in client.get(f"/pary/{a}").text
+            assert scheduler.direct_tick() is None                             # čeká, než doběhne
+        finally:
+            transfer_runner._active.pop(999, None)
+        assert scheduler.direct_tick() == a
+        wait_for_transfer()
+        assert scheduler.direct_tick() == b
+        wait_for_transfer()
+        assert (root / "tgtA/a.mkv").exists() and (root / "tgtB/b.mkv").exists()
+        assert not (root / "tgtC/c.mkv").exists() and pairs_db.queue("direct") == []
+        assert client.get(f"/pary/{a}/primy-prenos/fronta").headers["HX-Refresh"] == "true"
+        assert "direct_all_nothing" in client.post("/prenest-vse-primo", follow_redirects=False).headers["location"]
+
+        pairs_db.set_on_disk(c, True)
+        set_window("22:00", "06:00")
+        assert 'data-confirm-alt-action="/prenest-vse-primo?naplanovat=1"' in client.get("/").text
+        r = client.post("/prenest-vse-primo?naplanovat=1", follow_redirects=False)
+        assert "direct_all_scheduled" in r.headers["location"]
+        assert pairs_db.get_pair(c)["scheduled"] == 1 and pairs_db.queue("direct") == []
+        assert pairs_db.direct_for_pair(c) == {"c.mkv"}
+
+
+def test_cancel_direct_clears_direct_queue(temp_db):
+    st = _pair_with_direct(temp_db, ["a.mkv"])
+    pid = st.pair["id"]
+    pairs_db.set_queued(pid, "direct", True)
+    transfer_runner._active[999] = ActiveTransfer(1, 999, TransferProgress())
+    try:
+        with TestClient(app) as client:
+            r = client.post("/pary/999/prenos/zrusit", follow_redirects=False)
+            assert "transfer_cancelled_queue" in r.headers["location"]
+        assert pairs_db.queue("direct") == []
+    finally:
+        transfer_runner._active.pop(999, None)

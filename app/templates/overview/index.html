@@ -17,6 +17,14 @@
       <button type="submit" class="btn btn-secondary" {% if not disk_all.pairs %}disabled title="Žádný zahrnutý pár nemá co kopírovat na disk"{% endif %}>{{ icon('hard-drive', 18) }}Vše přenést na disk</button>
     </form>
     {% endif %}
+    {% if direct_available %}
+    <form method="post" action="/prenest-vse-primo"
+          data-confirm="Přímo na NAS2 nahrát {{ direct_all.uploads|cz_plural('soubor', 'soubory', 'souborů') }} ({{ direct_all.upload_bytes|filesize }}){% if direct_all.deletions %} a smazat {{ direct_all.deletions|cz_plural('přebývající soubor', 'přebývající soubory', 'přebývajících souborů') }}{% endif %} u {{ direct_all.pairs|cz_plural('páru', 'párů', 'párů') }} — vše z Kopírovat i Odloženo. Páry poběží jeden po druhém v pořadí párů; jejich soubory se přesunou do záložky Přímý přenos. Zrušení běžícího přenosu zastaví i ostatní.{% if window %}&#10;&#10;Naplánovat: poběží jen v okně {{ window.label }} a pokračuje v dalších oknech, dokud se nepřenese všechno. Aktualizovat (i automatická) výběr vyprázdní a plán zruší.{% endif %}"
+          data-confirm-title="Vše přenést přímo?" data-confirm-ok="Přenést přímo"
+          {% if window %}data-confirm-alt="Naplánovat" data-confirm-alt-action="/prenest-vse-primo?naplanovat=1"{% endif %}>
+      <button type="submit" class="btn btn-secondary" {% if not direct_all.pairs %}disabled title="Žádný zahrnutý pár s lokálním zdrojem nemá co přenést"{% endif %}>{{ icon('upload', 18) }}Vše přenést přímo</button>
+    </form>
+    {% endif %}
     <div class="refresh-all">
       <form method="post" action="/aktualizovat-vse">
         <button type="submit" class="btn btn-primary">{{ icon('refresh', 18) }}Aktualizovat vše</button>

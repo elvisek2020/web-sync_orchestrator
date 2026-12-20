@@ -184,7 +184,6 @@
     --header-height: 64px;
     --tabbar-height: 64px;
     --container: 1100px;
-    --container-wide: 1460px;
 
     --space-1: 0.25rem;
     --space-2: 0.5rem;
@@ -195,11 +194,6 @@
     --space-7: 3rem;
 
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-
-/* Volitelně širší stránka — přepínač v zápatí */
-body.layout-wide {
-    --container: var(--container-wide);
 }
 
 /* ========================================================================
@@ -670,20 +664,6 @@ body.mobile-nav-open .mobile-nav-panel {
 .theme-option.is-active {
     background: var(--color-primary-soft);
     color: var(--color-primary);
-}
-
-/* Samostatné tlačítko v patičce (šířka stránky) */
-.footer-toggle {
-    height: 36px;
-    border: 1px solid var(--color-border);
-    background: var(--color-surface);
-}
-
-/* Na úzkém displeji nemá širší stránka smysl */
-@media (max-width: 1100px) {
-    .footer-toggle {
-        display: none;
-    }
 }
 
 @media (max-width: 420px) {
@@ -2961,9 +2941,9 @@ details.card[open] > .summary-toggle {
     font-weight: 600;
 }
 
-/* Široká stránka: okraje nejvýš 200 px (na menších monitorech zůstává 1460 px) */
+/* Vždy široká stránka: okraje nejvýš 200 px (na menších monitorech zůstává 1460 px) */
 :root {
-    --container-wide: max(1460px, calc(100vw - 352px));
+    --container: max(1460px, calc(100vw - 352px));
 }
 
 /* ------------------------------------------------------------------------

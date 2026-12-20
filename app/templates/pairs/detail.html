@@ -86,6 +86,22 @@
   </section>
   {% endif %}
 
+  {% if direct_queue_pos and not job %}
+  <section class="card" id="direct-queue-notice"
+           hx-get="/pary/{{ pair.id }}/primy-prenos/fronta" hx-trigger="every 3s" hx-swap="none">
+    <div class="card-body schedule-row">
+      <span class="schedule-icon">{{ icon('upload', 20) }}</span>
+      <div class="schedule-text">
+        <strong>Ve frontě přímého přenosu · {{ direct_queue_pos }}. v pořadí</strong>
+        <span class="text-sm text-muted">spustí se sám, až doběhne přímý přenos párů před ním · přenese se záložka Přímý přenos</span>
+      </div>
+      <form method="post" action="/pary/{{ pair.id }}/primy-prenos/z-fronty">
+        <button type="submit" class="btn btn-outline btn-sm">{{ icon('x', 16) }}Vyřadit z fronty</button>
+      </form>
+    </div>
+  </section>
+  {% endif %}
+
   {% if job or last_transfers %}
     {% include "pairs/_transfer.html" %}
   {% endif %}

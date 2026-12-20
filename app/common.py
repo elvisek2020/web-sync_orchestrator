@@ -24,7 +24,7 @@ FLASH_MESSAGES = {
     "direct_local_only": ("error", "Přímý přenos jde jen z lokálně připojeného zdroje."),
     "direct_cancelled": ("info", "Přenos se ruší — rozpracovaný soubor příště naváže."),
     "transfer_cancelled": ("info", "Přenos se ruší — rozpracovaný soubor příště naváže."),
-    "transfer_cancelled_queue": ("info", "Přenos se ruší a fronta přenosu na disk je zrušená — rozpracovaný soubor "
+    "transfer_cancelled_queue": ("info", "Přenos se ruší a fronta čekajících párů je zrušená — rozpracovaný soubor "
                                          "příště naváže."),
     "transfer_busy": ("error", "Pár se právě skenuje nebo přenáší — počkej na dokončení."),
     "transfer_running": ("info", "Probíhá přenos — pár se teď neskenuje."),
@@ -41,6 +41,10 @@ FLASH_MESSAGES = {
     "disk_queued": ("success", "Pár zařazen do fronty — přenos na disk se spustí sám, jakmile se disk uvolní."),
     "disk_all_queued": ("success", "Přenos na disk spuštěn — páry s daty k přenosu poběží jeden po druhém."),
     "disk_all_nothing": ("info", "Žádný zahrnutý pár nemá co kopírovat na disk."),
+    "direct_all_queued": ("success", "Přímý přenos spuštěn — páry s daty k přenosu poběží jeden po druhém."),
+    "direct_all_scheduled": ("success", "Přímý přenos všech párů naplánován — poběží v časovém okně."),
+    "direct_all_nothing": ("info", "Žádný zahrnutý pár s lokálním zdrojem nemá co přenést."),
+    "direct_unqueued": ("info", "Pár vyřazen z fronty přímého přenosu."),
     "disk_unqueued": ("info", "Pár vyřazen z fronty přenosu na disk."),
     "disk_not_mounted": ("error", "Disk není do kontejneru připojený (DISK_PATH) — přenos na disk nejde spustit."),
     "disk_io_error": ("error", "Disk nejde přečíst (chyba vstupu/výstupu) — nejspíš byl vyměněn a kontejner pořád "

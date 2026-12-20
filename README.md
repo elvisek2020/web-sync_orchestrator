@@ -30,7 +30,8 @@ Aplikace běží jednou, u NAS1 (NAS1 je v kontejneru připojený pro čtení, N
   střídat a plnit postupně bez duplicit. Záložku vyprázdní Aktualizovat (nový sken NAS2), případně ručně tlačítko.
 - **Vyčistit disk** — smaže celý obsah disku před dalším kolem, volitelně rovnou přeskenuje páry s daty k přenosu.
 - **Přímý přenos NAS → NAS** — vybrané soubory přes SFTP rovnou na NAS2 (nahrání i smazání přebývajících), ručně nebo naplánovaně;
-  volitelně s hlídáním minimální rychlosti (pomalý přenos se po dokončení souboru zastaví).
+  volitelně s hlídáním minimální rychlosti (pomalý přenos se po dokončení souboru zastaví). **Vše přenést přímo** na Přehledu
+  pošle všechny zahrnuté páry jeden po druhém (hned, nebo naplánovaně do okna).
 - **Plánování** — denní automatická aktualizace všech párů, časové okno pro naplánovaný přímý přenos a fronta přenosu na disk.
 - **Výsledek přenosu po souborech** — karta posledního přenosu (přímého i na disk) s tabulkou datum a čas / soubor / velikost / rychlost / stav; kartu jde odebrat, po novém skenu cíle zmizí sama.
 - **Seznamy souborů** — záložky Kopírovat, Odloženo, Na disku, Konflikty, Přebývá, Vyřazené, Přímý přenos, Problémy; hledání, stránkování po 50, řazení podle cesty nebo velikosti; export CSV po povolení v *Nastavení → Další volby*.
@@ -127,6 +128,12 @@ nahraný soubor a přerušený přenos příště **naváže**. Zachová se čas
 odeslaných dat za poslední minutu. Když je nižší, panel to ukáže, rozpracovaný soubor se dokončí a přenos skončí
 se stavem *Zastaveno — pomalé připojení* (s naměřenou rychlostí); zbytek zůstane v záložce *Přímý přenos*,
 naplánovaný přenos to v okně zkusí znovu za 15 minut.
+
+**Vše přenést přímo** (Přehled) udělá totéž pro všechny páry zahrnuté do přenosu s lokálním zdrojem: každému
+označí k přímému přenosu všechno z *Kopírovat*, *Odloženo* (a *Konflikty*, jsou-li zahrnuté) i *Přebývá*, má-li pár
+zapnuté mazání — kapacita disku tu nehraje roli. Páry pak poběží jeden po druhém v pořadí párů (fronta, v detailu
+páru jde pár z fronty vyřadit); zrušení běžícího přenosu zruší i frontu. Při nastaveném okně nabídne dialog
+i **Naplánovat** — páry se naplánují do okna jako u jednoho páru.
 
 Nový sken NAS2 (Aktualizovat) záložku *Přímý přenos* vyprázdní, aby se přenášela jen aktuální data;
 tím se zruší i naplánovaný přímý přenos páru.
@@ -250,7 +257,7 @@ Push do `main` spustí `.github/workflows/docker.yml`: build pro `linux/amd64` a
 - **Skeny** běží ve vláknech, soubory sbírají do paměti a do databáze je zapíšou **jednou krátkou transakcí** (`BEGIN IMMEDIATE`). Neúspěšný nebo zrušený sken nechá platný předchozí; po restartu aplikace se nedokončené skeny označí jako selhané. Nejvýš jeden sken na jednoho hosta najednou.
 - **Přenosy** (přímý NAS → NAS a na disk, `app/transfer/`) běží na pozadí se společným průběhem; soubor se zapisuje jako `.jméno.syncpart` a přejmenuje se až celý, přerušený přenos naváže. U jednoho páru nikdy neběží sken a přenos zároveň, na disk kopíruje vždy jen jeden pár — další čekají ve frontě (`pairs.disk_queued`, spouští je plánovač, runner ho po doběhnutí probudí).
 - **Přímý přenos** může hlídat minimální rychlost (průměr odeslaných bajtů za poslední minutu po rozjezdu); výsledek každého souboru (velikost, rychlost, stav) se ukládá k přenosu.
-- **Plánovač** (vlákno, kontrola každých 30 s) spouští automatickou aktualizaci, naplánované přímé přenosy v časovém okně a další pár z fronty přenosu na disk.
+- **Plánovač** (vlákno, kontrola každých 30 s) spouští automatickou aktualizaci, naplánované přímé přenosy v časovém okně a další pár z fronty přenosu na disk i přímého přenosu.
 - **Úspěšný sken NAS2 je zdroj pravdy:** vyprázdní záložky *Na disku* a *Přímý přenos* a zruší naplánovaný přímý přenos páru.
 - **Sken nikdy nepřeskakuje potichu.** Nečitelná složka, neexistující nebo prázdný zdroj = chyba skenu (jinak by vznikly falešné „přebývající“ soubory a skript by je smazal).
 - **Porovnání a plán se nepersistují** — počítají se za běhu čistými funkcemi z posledních skenů (`app/core/plan.py`).
@@ -312,7 +319,7 @@ Aplikace na `http://localhost:8090`, falešný NAS2: host `nas2`, port `2222`, u
 - ✅ **Bezpečnost dat**: sken s nečitelnou složkou nebo prázdným zdrojem selže (dřív skončil „dokončeno“ a vedl k mazání na NAS2)
 - ✅ **Kapacita disku** zadaná ručně, rozdělená mezi páry; odložené soubory přijdou při dalším přenosu
 - ✅ **Skript pro exFAT**: jeden soubor pro `to-disk` i `to-nas`, bezpečné seznamy cest, `rsync` po souborech s celkovým průběhem, kontroly složek, místa a plánu
-- ✅ **UI na Jinja2 + HTMX** (bez Reactu a Node buildu), světlý i tmavý režim, mobil
+- ✅ **UI na Jinja2 + HTMX** (bez Reactu a Node buildu), světlý i tmavý režim, mobil, vždy široká stránka
 - ✅ **SSH heslo se nevrací do prohlížeče**
 - ✅ **Automatická aktualizace** všech párů jednou denně v zadaný čas
 - ✅ **Naplánovaný přímý přenos** v časovém okně (i přes půlnoc), po konci okna se pozastaví a pokračuje další den
@@ -321,6 +328,7 @@ Aplikace na `http://localhost:8090`, falešný NAS2: host `nas2`, port `2222`, u
 - ✅ **Přenos na disk z aplikace** místo kroku `to-disk` — průběh, zrušení, navázání, skript a `.sync-plan` na disku
 - ✅ **Fronta přenosu na disk** — další páry čekají a spustí se samy po sobě, výběr podle skutečného volného místa
 - ✅ **Vše přenést na disk** na Přehledu (všechny zahrnuté páry jeden po druhém); Přenos na disk je hlavní tlačítko páru na Přehledu
+- ✅ **Vše přenést přímo** na Přehledu — přímý přenos všech zahrnutých párů jeden po druhém, hned nebo naplánovaně
 - ✅ **Přímý přenos NAS → NAS** přes SFTP pro menší objemy a mazání přebývajících (průběh, rychlost, odhad času, navázání)
 - ✅ **Výsledky přenosů po souborech** (velikost, rychlost, stav), řazení seznamů podle cesty a velikosti, stránkování po 50
 - ✅ **Minimální rychlost přímého přenosu** s nastavitelným rozjezdem; pomalý přenos se po dokončení souboru zastaví

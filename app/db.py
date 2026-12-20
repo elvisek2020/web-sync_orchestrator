@@ -141,6 +141,7 @@ SCHEMA_STATEMENTS = [
         on_disk           INTEGER NOT NULL DEFAULT 1,
         scheduled         INTEGER NOT NULL DEFAULT 0,      -- přímý přenos naplánovaný do okna
         disk_queued       TEXT NULL,                       -- čas zařazení do fronty přenosu na disk
+        direct_queued     TEXT NULL,                       -- čas zařazení do fronty přímého přenosu
         created_at        TEXT NOT NULL
     )
     """,
@@ -267,6 +268,7 @@ ADDED_COLUMNS = [
     ("transfers", "results", "TEXT NULL"),
     ("pairs", "scheduled", "INTEGER NOT NULL DEFAULT 0"),
     ("pairs", "disk_queued", "TEXT NULL"),
+    ("pairs", "direct_queued", "TEXT NULL"),
 ]
 
 

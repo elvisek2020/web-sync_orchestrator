@@ -80,19 +80,37 @@ def set_scheduled(pair_id: int, value: bool) -> None:
     db.execute("UPDATE pairs SET scheduled = :v WHERE id = :id", {"v": int(value), "id": pair_id})
 
 
-def set_disk_queued(pair_id: int, value: bool) -> None:
-    """Zařadit pár do fronty přenosu na disk (pořadí = čas zařazení), nebo ho z ní vyřadit."""
-    db.execute("UPDATE pairs SET disk_queued = CASE WHEN :v THEN COALESCE(disk_queued, :now) END WHERE id = :id",
+QUEUE_COLUMNS = {"disk": "disk_queued", "direct": "direct_queued"}
+
+
+def set_queued(pair_id: int, kind: str, value: bool) -> None:
+    """Zařadit pár do fronty přenosu (disk / direct; pořadí = čas zařazení), nebo ho z ní vyřadit."""
+    col = QUEUE_COLUMNS[kind]
+    db.execute(f"UPDATE pairs SET {col} = CASE WHEN :v THEN COALESCE({col}, :now) END WHERE id = :id",
                {"v": int(value), "now": datetime.now().isoformat(), "id": pair_id})   # i µs: pořadí
 
 
+def queue(kind: str) -> list[dict]:
+    """Páry ve frontě přenosu (disk / direct), v pořadí zařazení."""
+    col = QUEUE_COLUMNS[kind]
+    return [p for p in sorted(list_pairs(), key=lambda p: p[col] or "") if p[col]]
+
+
+def clear_queue(kind: str) -> None:
+    col = QUEUE_COLUMNS[kind]
+    db.execute(f"UPDATE pairs SET {col} = NULL WHERE {col} IS NOT NULL")
+
+
+def set_disk_queued(pair_id: int, value: bool) -> None:
+    set_queued(pair_id, "disk", value)
+
+
 def disk_queue() -> list[dict]:
-    """Páry ve frontě přenosu na disk, v pořadí zařazení."""
-    return [p for p in sorted(list_pairs(), key=lambda p: p["disk_queued"] or "") if p["disk_queued"]]
+    return queue("disk")
 
 
 def clear_disk_queue() -> None:
-    db.execute("UPDATE pairs SET disk_queued = NULL WHERE disk_queued IS NOT NULL")
+    clear_queue("disk")
 
 
 def set_on_disk(pair_id: int, value: bool) -> None:

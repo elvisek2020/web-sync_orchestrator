@@ -6,12 +6,13 @@ from fastapi.responses import HTMLResponse
 
 from app.transfer.window import get_refresh_time, get_window, refresh_label
 from app.apps.pairs import db as pairs_db
-from app.apps.pairs import disk_jobs
+from app.apps.pairs import direct_jobs, disk_jobs
 from app.apps.pairs.state import load_overview
 from app.common import page_ctx, redirect, safe_next
 from app.scan.runner import runner
 from app.transfer import disk
 from app.transfer.runner import transfer_runner
+from app.transfer.scheduler import scheduler
 from app.templates_engine import templates
 
 router = APIRouter(tags=["overview"])
@@ -30,6 +31,9 @@ def _render(request: Request):
         disk_running_id=running.pair_id if running else None,
         disk_all={"pairs": len(ready), "files": sum(len(st.plan.selected) for st in ready),
                   "bytes": sum(i.src.size for st in ready for i in st.plan.selected)},
+        direct_queue={p["id"]: n for n, p in enumerate(pairs_db.queue("direct"), 1)},
+        direct_available=any(st.direct_supported for st in ov.pairs),
+        direct_all=direct_jobs.summary(direct_jobs.ready_pairs(ov)),
     ))
 
 
@@ -54,6 +58,21 @@ def disk_all():
     if not disk_jobs.enqueue_all():
         return redirect("/", "disk_all_nothing")
     return redirect("/", "disk_all_queued")
+
+
+@router.post("/prenest-vse-primo")
+def direct_all(naplanovat: str = ""):
+    """Vše přenést přímo: všechny zahrnuté páry s lokálním zdrojem přímo na NAS2, jeden po druhém
+    (s ?naplanovat=1 jen v časovém okně)."""
+    scheduled = bool(naplanovat)
+    if scheduled and get_window() is None:
+        return redirect("/", "schedule_no_window")
+    if not direct_jobs.enqueue_all(scheduled=scheduled):
+        return redirect("/", "direct_all_nothing")
+    if scheduled:
+        scheduler.wake()                        # je-li okno právě otevřené, začne hned
+        return redirect("/", "direct_all_scheduled")
+    return redirect("/", "direct_all_queued")
 
 
 @router.post("/pary/{pair_id:int}/aktualizovat")

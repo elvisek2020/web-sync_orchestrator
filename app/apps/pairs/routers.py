@@ -148,6 +148,7 @@ def _disk_queue_ctx(pair_id: int) -> dict:
         "disk_other": other,
         "disk_queue_pos": next((n for n, p in enumerate(queue, 1) if p["id"] == pair_id), 0),
         "disk_queue_others": sum(1 for p in queue if p["id"] != pair_id),
+        "direct_queue_pos": next((n for n, p in enumerate(pairs_db.queue("direct"), 1) if p["id"] == pair_id), 0),
     }
 
 
@@ -272,11 +273,26 @@ def start_disk(pair_id: int, next: str = Form("")):
 
 @router.get("/pary/{pair_id:int}/prenos-na-disk/fronta")
 def disk_queue_poll(pair_id: int):
+    return _queue_poll(pair_id, "disk")
+
+
+@router.get("/pary/{pair_id:int}/primy-prenos/fronta")
+def direct_queue_poll(pair_id: int):
+    return _queue_poll(pair_id, "direct")
+
+
+def _queue_poll(pair_id: int, kind: str):
     """Detail čekajícího páru se ptá, jestli už není ve frontě (spustil se / vypadl) → obnovit stránku."""
     pair = pairs_db.get_pair(pair_id)
-    if pair and pair["disk_queued"]:
+    if pair and pair[pairs_db.QUEUE_COLUMNS[kind]]:
         return Response(status_code=204)
     return Response(status_code=204, headers={"HX-Refresh": "true"})
+
+
+@router.post("/pary/{pair_id:int}/primy-prenos/z-fronty")
+def unqueue_direct(pair_id: int):
+    pairs_db.set_queued(pair_id, "direct", False)
+    return redirect(f"/pary/{pair_id}", "direct_unqueued")
 
 
 @router.post("/pary/{pair_id:int}/prenos-na-disk/z-fronty")
@@ -296,8 +312,8 @@ def clear_ondisk(pair_id: int):
 def cancel_transfer(pair_id: int):
     job = transfer_runner.active(pair_id)
     transfer_runner.cancel(pair_id)
-    if job and job.kind == "disk" and pairs_db.disk_queue():
-        pairs_db.clear_disk_queue()           # zrušení přenosu na disk zastaví i frontu (třeba kvůli výměně disku)
+    if job and pairs_db.queue(job.kind):
+        pairs_db.clear_queue(job.kind)        # zrušení zastaví i frontu stejného druhu (třeba kvůli výměně disku)
         return redirect(f"/pary/{pair_id}", "transfer_cancelled_queue")
     return redirect(f"/pary/{pair_id}", "transfer_cancelled")
 

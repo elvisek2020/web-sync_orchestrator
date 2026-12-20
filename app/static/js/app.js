@@ -187,19 +187,6 @@ function setTheme(mode) {
     document.head.appendChild(meta);
 }
 
-function setWideLayout(on) {
-    document.body.classList.toggle('layout-wide', !!on);
-    try {
-        if (on) localStorage.setItem('layout-wide', '1');
-        else localStorage.removeItem('layout-wide');
-    } catch (e) {}
-    var btn = document.getElementById('layout-wide-toggle');
-    if (btn) {
-        btn.classList.toggle('is-active', !!on);
-        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Obsluha atributů
 // ---------------------------------------------------------------------------
@@ -436,14 +423,6 @@ document.addEventListener('DOMContentLoaded', function () {
         setTheme(stored);
         document.querySelectorAll('[data-theme-option]').forEach(function (btn) {
             btn.addEventListener('click', function () { setTheme(btn.dataset.themeOption); });
-        });
-    }
-
-    var wideBtn = document.getElementById('layout-wide-toggle');
-    if (wideBtn) {
-        setWideLayout(document.body.classList.contains('layout-wide'));
-        wideBtn.addEventListener('click', function () {
-            setWideLayout(!document.body.classList.contains('layout-wide'));
         });
     }
 
