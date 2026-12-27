@@ -131,6 +131,21 @@
             </button>
           </form>
           {% endif %}
+          {% if plan and st.direct_supported and not st.transferring %}
+          {% set d_queued = direct_queue.get(pair.id) %}
+          {% set d = direct_ready.get(pair.id) %}
+          <form method="post" action="/pary/{{ pair.id }}/prenest-primo"
+                {% if d %}
+                data-confirm="Přímo na NAS2 {% if d.uploads %}nahrát {{ d.uploads|cz_plural('soubor', 'soubory', 'souborů') }} ({{ d.upload_bytes|filesize }}){% endif %}{% if d.uploads and d.deletions %} a {% endif %}{% if d.deletions %}smazat {{ d.deletions|cz_plural('přebývající soubor', 'přebývající soubory', 'přebývajících souborů') }}{% endif %} — všechno, co má pár {{ pair.name }} k přenosu. Jen některé soubory vybereš v detailu páru.{% if direct_running or direct_queue %} Přímo se už přenáší jiný pár, tento se zařadí do fronty.{% endif %}{% if window and pair.scheduled %}&#10;&#10;Pár je naplánovaný do okna {{ window.label }} — potvrzením přenos na okno nečeká.{% elif window %}&#10;&#10;Naplánovat: poběží jen v okně {{ window.label }} a pokračuje v dalších oknech, dokud se nepřenese všechno. Aktualizovat (i automatická) výběr vyprázdní a plán zruší.{% endif %}"
+                data-confirm-title="Přenést přímo?" data-confirm-ok="{{ 'Zařadit do fronty' if direct_running or direct_queue else 'Přenést přímo' }}"
+                {% if window and not pair.scheduled %}data-confirm-alt="Naplánovat" data-confirm-alt-action="/pary/{{ pair.id }}/prenest-primo?naplanovat=1"{% endif %}
+                {% endif %}>
+            <button type="submit" class="btn {{ 'btn-secondary' if d else 'btn-outline' }} btn-sm" {% if not d %}disabled{% endif %}
+                    title="{% if d_queued %}Pár čeká ve frontě přímého přenosu{% elif d %}Poslat všechno k přenosu rovnou na NAS2 přes síť{% elif st.busy or disk_queue.get(pair.id) %}Teď nejde — pár se skenuje nebo čeká ve frontě na disk{% else %}Není co přenést{% endif %}">
+              {{ icon('upload', 16) }}{% if d_queued %}Ve frontě ({{ d_queued }}.){% else %}Přímý přenos{% endif %}
+            </button>
+          </form>
+          {% endif %}
         </div>
       </div>
 

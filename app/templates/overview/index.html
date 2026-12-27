@@ -35,6 +35,16 @@
   {% endif %}
 </div>
 
+{% if chart %}
+<details class="card chart-card" id="charts" data-remember-open open>
+  <summary class="card-header summary-toggle">
+    <h2 class="card-title">Přenosy</h2>
+    {{ icon('chevron-down', 18) }}
+  </summary>
+  {% include "overview/_charts.html" %}
+</details>
+{% endif %}
+
 {% if ov.pairs %}
   {% include "overview/_table.html" %}
 {% else %}

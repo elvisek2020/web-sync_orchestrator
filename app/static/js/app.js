@@ -199,6 +199,10 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!form.hasAttribute || !form.hasAttribute('data-confirm') || form.dataset.confirmed) return;
         e.preventDefault();
         var submitter = e.submitter;
+        // Přehled se během přenosu překresluje: formulář mohl mezitím ze stránky zmizet a neodeslal by se
+        var reattach = function () {
+            if (!form.isConnected) { form.hidden = true; document.body.appendChild(form); }
+        };
         // data-confirm-alt="Popisek" + data-confirm-alt-action="/url": druhá volba odešle formulář jinam
         var alt = null;
         if (form.dataset.confirmAlt && form.dataset.confirmAltAction) {
@@ -207,6 +211,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 cb: function () {
                     form.action = form.dataset.confirmAltAction;
                     form.dataset.confirmed = '1';
+                    reattach();
                     form.submit();
                 }
             };
@@ -217,6 +222,7 @@ document.addEventListener('DOMContentLoaded', function () {
             form.dataset.confirmOk || 'Potvrdit',
             function () {
                 form.dataset.confirmed = '1';
+                reattach();
                 if (form.requestSubmit) form.requestSubmit(submitter || undefined);
                 else form.submit();
             },
@@ -319,6 +325,19 @@ document.addEventListener('DOMContentLoaded', function () {
         el.addEventListener('toggle', function () {
             try { sessionStorage.setItem(key, el.open ? '1' : '0'); } catch (e) {}
         });
+    });
+
+    // --- grafy na Přehledu: rozbalená tabulka přežije obnovení i přepnutí období ---
+    var chartTable = { open: false, scroll: 0 };
+    document.addEventListener('htmx:beforeSwap', function () {
+        var el = document.getElementById('chart-table');
+        if (el) chartTable = { open: el.open, scroll: el.querySelector('.table-wrap').scrollTop };
+    });
+    document.addEventListener('htmx:afterSwap', function () {
+        var el = document.getElementById('chart-table');
+        if (!el || el.open || !chartTable.open) return;
+        el.open = true;
+        el.querySelector('.table-wrap').scrollTop = chartTable.scroll;
     });
 
     // --- stepper a předvolby -------------------------------------------------

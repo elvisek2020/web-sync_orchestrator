@@ -19,6 +19,7 @@ from app.apps.settings.routers import router as settings_router
 from app.config import STATIC_DIR, settings
 from app.db import DatabaseSetupError, get_engine, init_db
 from app.scan.runner import recover_interrupted
+from app.transfer import traffic
 from app.transfer.runner import recover_interrupted as recover_interrupted_transfers
 from app.transfer.scheduler import scheduler
 
@@ -44,6 +45,12 @@ async def lifespan(_app: FastAPI):
     interrupted = recover_interrupted_transfers()
     if interrupted:
         logger.warning("Po restartu označeno %d nedokončených přenosů jako selhané.", interrupted)
+    try:
+        filled = traffic.backfill()
+        if filled:
+            logger.info("Grafy: historie naplněna z posledních přenosů (%d souborů).", filled)
+    except Exception:  # noqa: BLE001 — kvůli grafům nesmí aplikace nenaběhnout
+        logger.exception("Grafy: historii se nepodařilo naplnit z posledních přenosů")
     scheduler.start()
     yield
     scheduler.stop()

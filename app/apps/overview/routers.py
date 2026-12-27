@@ -10,17 +10,20 @@ from app.apps.pairs import direct_jobs, disk_jobs
 from app.apps.pairs.state import load_overview
 from app.common import page_ctx, redirect, safe_next
 from app.scan.runner import runner
-from app.transfer import disk
+from app.transfer import disk, traffic
 from app.transfer.runner import transfer_runner
 from app.transfer.scheduler import scheduler
 from app.templates_engine import templates
 
 router = APIRouter(tags=["overview"])
 
+CHART_COOKIE = "graf_obdobi"
+
 
 def _render(request: Request):
     ov = load_overview()
-    template = "overview/_table.html" if request.headers.get("HX-Request") else "overview/index.html"
+    partial = bool(request.headers.get("HX-Request"))
+    template = "overview/_table.html" if partial else "overview/index.html"
     running = transfer_runner.disk_running()
     ready = disk_jobs.ready_pairs(ov)
     return templates.TemplateResponse(request, template, page_ctx(
@@ -34,6 +37,9 @@ def _render(request: Request):
         direct_queue={p["id"]: n for n, p in enumerate(pairs_db.queue("direct"), 1)},
         direct_available=any(st.direct_supported for st in ov.pairs),
         direct_all=direct_jobs.summary(direct_jobs.ready_pairs(ov)),
+        direct_ready={st.pair["id"]: direct_jobs.summary([st]) for st in ov.pairs if direct_jobs.is_ready(st)},
+        direct_running=transfer_runner.direct_running(),
+        chart=traffic.chart(request.cookies.get(CHART_COOKIE, "")) if not partial and traffic.has_data() else None,
     ))
 
 
@@ -67,12 +73,46 @@ def direct_all(naplanovat: str = ""):
     scheduled = bool(naplanovat)
     if scheduled and get_window() is None:
         return redirect("/", "schedule_no_window")
-    if not direct_jobs.enqueue_all(scheduled=scheduled):
+    if not direct_jobs.enqueue(direct_jobs.ready_pairs(load_overview()), scheduled=scheduled):
         return redirect("/", "direct_all_nothing")
     if scheduled:
         scheduler.wake()                        # je-li okno právě otevřené, začne hned
         return redirect("/", "direct_all_scheduled")
     return redirect("/", "direct_all_queued")
+
+
+@router.post("/pary/{pair_id:int}/prenest-primo")
+def direct_pair(pair_id: int, naplanovat: str = ""):
+    """Přímý přenos celého páru z Přehledu: vše k přenosu rovnou na NAS2 (hned / ve frontě / v okně)."""
+    st = load_overview().get(pair_id)
+    if not st or not st.plan:
+        return redirect("/", "no_plan")
+    if not st.direct_supported:
+        return redirect("/", "direct_local_only")
+    if not direct_jobs.is_ready(st):
+        return redirect("/", "direct_not_ready")
+    if naplanovat:
+        if get_window() is None:
+            return redirect("/", "schedule_no_window")
+        direct_jobs.enqueue([st], scheduled=True)
+        scheduler.wake()
+        return redirect("/", "direct_scheduled")
+    direct_jobs.enqueue([st])
+    waiting = (pairs_db.get_pair(pair_id) or {}).get("direct_queued")
+    return redirect("/", "direct_queued" if waiting else "direct_started")
+
+
+@router.get("/grafy", response_class=HTMLResponse)
+def charts(request: Request, obdobi: str = ""):
+    """Grafy za zvolené období (HTMX); volba se pamatuje v cookie."""
+    if not request.headers.get("HX-Request"):
+        return redirect("/")
+    chart = traffic.chart(obdobi or request.cookies.get(CHART_COOKIE, ""))
+    response = templates.TemplateResponse(request, "overview/_charts.html", {
+        "request": request, "chart": chart})
+    if obdobi:
+        response.set_cookie(CHART_COOKIE, chart["range"], max_age=365 * 86400, samesite="lax", httponly=True)
+    return response
 
 
 @router.post("/pary/{pair_id:int}/aktualizovat")

@@ -2577,12 +2577,24 @@ code {
     width: 100%;
 }
 
+/* Dost místa → tlačítka 2 × 2: Přenos na disk a Přímý přenos vedle sebe */
+@media (min-width: 1200px) {
+    .pair-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        flex-basis: 21rem;
+    }
+}
+
 @media (max-width: 640px) {
     .pair-row {
         flex-direction: column;
+        align-items: stretch;
     }
 
     .pair-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
         flex-basis: auto;
     }
 }
@@ -3375,4 +3387,335 @@ th.num .th-sort {
 
 .transfer-stats .is-error dd {
     color: var(--color-error);
+}
+
+/* ------------------------------------------------------------------------
+   Grafy přenosů na Přehledu (HTML/CSS bez knihovny; barvy ověřené i pro barvoslepost)
+   ------------------------------------------------------------------------ */
+:root {
+    --chart-disk: #257de0;
+    --chart-direct: #f47230;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --chart-disk: #338ced;
+        --chart-direct: #e76624;
+    }
+}
+
+:root[data-theme="dark"] {
+    --chart-disk: #338ced;
+    --chart-direct: #e76624;
+}
+
+.chart-card {
+    margin-bottom: var(--space-5);
+}
+
+.chart-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3) var(--space-5);
+}
+
+.chart-totals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3) var(--space-6);
+    margin: 0;
+}
+
+.chart-totals dt {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--color-text-2);
+    font-size: 0.85rem;
+}
+
+.chart-totals dd {
+    margin: 0;
+}
+
+.chart-totals strong {
+    margin-right: var(--space-2);
+    font-size: 1.35rem;
+}
+
+.chart-key {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+}
+
+.chart-key--disk,
+.chart-bar--disk {
+    background: var(--chart-disk);
+}
+
+.chart-key--direct,
+.chart-bar--direct {
+    background: var(--chart-direct);
+}
+
+/* Přepínač období */
+.segmented {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-2);
+}
+
+.segmented-item {
+    min-height: 32px;
+    padding: 0 var(--space-3);
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--color-text-2);
+    font: inherit;
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+
+.segmented-item:hover {
+    color: var(--color-text);
+}
+
+.segmented-item.is-active {
+    background: var(--color-surface);
+    box-shadow: var(--shadow-sm);
+    color: var(--color-primary);
+    font-weight: 600;
+}
+
+.chart-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-5) var(--space-6);
+}
+
+.chart {
+    --chart-gutter: 4.4rem;           /* místo pro popisky osy vlevo */
+    margin: 0;
+}
+
+.chart-title {
+    margin-bottom: var(--space-3);
+    color: var(--color-text-2);
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.chart-plot,
+.chart-axis {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(var(--slots), minmax(0, 1fr));
+    margin-left: var(--chart-gutter);
+}
+
+.chart-plot {
+    height: 140px;
+    isolation: isolate;               /* mřížka (z-index -1) zůstane pod sloupci, ale nad kartou */
+}
+
+.chart-grid {
+    position: absolute;
+    right: 0;
+    left: 0;
+    z-index: -1;
+    border-bottom: 1px solid var(--color-border);
+    pointer-events: none;
+}
+
+.chart-tick {
+    position: absolute;
+    right: 100%;
+    bottom: -0.55em;
+    padding-right: var(--space-2);
+    color: var(--color-text-light);
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+.chart-slot {
+    position: relative;
+    grid-row: 1;
+}
+
+.chart-slot:hover {
+    background: color-mix(in srgb, var(--color-text) 7%, transparent);
+}
+
+.chart-stack {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: 2px;
+    width: min(24px, 76%);
+    height: 100%;
+    margin: 0 auto;
+}
+
+.chart-bar {
+    flex: none;
+    min-height: 2px;                  /* i malý přenos je vidět */
+}
+
+.chart-bar:first-child {
+    border-radius: 4px 4px 0 0;
+}
+
+.chart-points {
+    position: relative;
+    display: block;
+    height: 100%;
+}
+
+.chart-dot {
+    position: absolute;
+    left: 50%;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--color-surface);
+    transform: translate(-50%, 50%);
+}
+
+.chart-lines {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.chart-lines polyline {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 2px;
+    vector-effect: non-scaling-stroke;
+}
+
+.chart-line--disk {
+    stroke: var(--chart-disk);
+}
+
+.chart-line--direct {
+    stroke: var(--chart-direct);
+}
+
+.chart-tip {
+    position: absolute;
+    top: 0;
+    left: calc(100% + 6px);
+    z-index: 5;
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    box-shadow: var(--shadow);
+    font-size: 0.8rem;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.chart-tip--left {
+    right: calc(100% + 6px);
+    left: auto;
+}
+
+.chart-slot:hover .chart-tip {
+    display: flex;
+}
+
+.chart-tip-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.chart-axis {
+    height: 1.5rem;
+    padding-top: var(--space-1);
+    color: var(--color-text-light);
+    font-size: 0.72rem;
+}
+
+.chart-axis > span {
+    position: relative;
+}
+
+.chart-axis > span > span {
+    position: absolute;
+    left: 50%;
+    white-space: nowrap;
+    transform: translateX(-50%);
+}
+
+/* poslední popisek nesmí přečnívat přes okraj karty */
+.chart-axis--dense > span:last-child > span {
+    right: 0;
+    left: auto;
+    transform: none;
+}
+
+.chart-table > summary {
+    cursor: pointer;
+}
+
+.chart-table .table-wrap {
+    max-height: 320px;
+    margin-top: var(--space-3);
+    overflow: auto;
+}
+
+@media (max-width: 899px) {
+    .chart-pair {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* Málo místa vedle sloupce → popisek nad grafem, ať se neořízne o okraj */
+@media (max-width: 1100px) {
+    .chart-slot {
+        position: static;
+    }
+
+    .chart-tip,
+    .chart-tip--left {
+        top: auto;
+        right: auto;
+        bottom: calc(100% + 4px);
+        left: calc(-1 * var(--chart-gutter));
+    }
+}
+
+@media (max-width: 640px) {
+    .chart-axis .is-minor {
+        display: none;
+    }
+
+    .segmented {
+        display: flex;
+        width: 100%;
+    }
+
+    .segmented-item {
+        flex: 1;
+        min-height: 40px;
+        padding: 0;
+    }
 }

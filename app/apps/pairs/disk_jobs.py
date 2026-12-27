@@ -8,6 +8,7 @@ na disku (kapacita v plánu nepočítá soubory, které už na disku leží z p�
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import replace
 
 from app.common import FLASH_MESSAGES
@@ -21,6 +22,8 @@ from . import db as pairs_db
 from .state import PairState, load_overview
 
 logger = logging.getLogger("sync.disk")
+
+_start_lock = threading.Lock()      # frontu obsluhuje web i plánovač — nesmí spustit dva páry najednou
 
 
 def side_desc(pair: dict, side: str) -> str:
@@ -83,7 +86,7 @@ def ready_pairs(overview) -> list[PairState]:
     nepřenášejí se a ještě nečekají ve frontě (v pořadí párů)."""
     return [st for st in overview.pairs
             if st.plan and st.plan.on_disk and st.plan.selected and not st.transferring
-            and not st.pair["disk_queued"]]
+            and not st.pair["disk_queued"] and not st.pair["direct_queued"]]
 
 
 def enqueue_all() -> int:
@@ -102,6 +105,11 @@ def start_next() -> int | None:
     Pár, který se právě skenuje nebo přenáší, počká. Pár, který spustit nejde (disk plný, odpojený,
     není co kopírovat…), z fronty vypadne a do karty Poslední přenos na disk se zapíše proč.
     """
+    with _start_lock:
+        return _start_next()
+
+
+def _start_next() -> int | None:
     if transfer_runner.disk_running():
         return None
     queue = pairs_db.disk_queue()

@@ -32,6 +32,7 @@ Aplikace běží jednou, u NAS1 (NAS1 je v kontejneru připojený pro čtení, N
 - **Přímý přenos NAS → NAS** — vybrané soubory přes SFTP rovnou na NAS2 (nahrání i smazání přebývajících), ručně nebo naplánovaně;
   volitelně s hlídáním minimální rychlosti (pomalý přenos se po dokončení souboru zastaví). **Vše přenést přímo** na Přehledu
   pošle všechny zahrnuté páry jeden po druhém (hned, nebo naplánovaně do okna).
+- **Grafy na Přehledu** — kolik dat se přeneslo a jak rychle, zvlášť na disk a přímo na NAS2; za 24 hodin, 7, 30 nebo 90 dní.
 - **Plánování** — denní automatická aktualizace všech párů, časové okno pro naplánovaný přímý přenos a fronta přenosu na disk.
 - **Výsledek přenosu po souborech** — karta posledního přenosu (přímého i na disk) s tabulkou datum a čas / soubor / velikost / rychlost / stav; kartu jde odebrat, po novém skenu cíle zmizí sama.
 - **Seznamy souborů** — záložky Kopírovat, Odloženo, Na disku, Konflikty, Přebývá, Vyřazené, Přímý přenos, Problémy; hledání, stránkování po 50, řazení podle cesty nebo velikosti; export CSV po povolení v *Nastavení → Další volby*.
@@ -128,6 +129,9 @@ nahraný soubor a přerušený přenos příště **naváže**. Zachová se čas
 odeslaných dat za poslední minutu. Když je nižší, panel to ukáže, rozpracovaný soubor se dokončí a přenos skončí
 se stavem *Zastaveno — pomalé připojení* (s naměřenou rychlostí); zbytek zůstane v záložce *Přímý přenos*,
 naplánovaný přenos to v okně zkusí znovu za 15 minut.
+
+**Přímý přenos** u páru na Přehledu pošle na NAS2 rovnou všechno, co má pár k přenosu, bez označování v detailu (jde
+i u páru nezahrnutého do hromadného přenosu). Když už se přímo přenáší jiný pár, zařadí se do fronty.
 
 **Vše přenést přímo** (Přehled) udělá totéž pro všechny páry zahrnuté do přenosu s lokálním zdrojem: každému
 označí k přímému přenosu všechno z *Kopírovat*, *Odloženo* (a *Konflikty*, jsou-li zahrnuté) i *Přebývá*, má-li pár
@@ -328,6 +332,7 @@ Aplikace na `http://localhost:8090`, falešný NAS2: host `nas2`, port `2222`, u
 - ✅ **Přenos na disk z aplikace** místo kroku `to-disk` — průběh, zrušení, navázání, skript a `.sync-plan` na disku
 - ✅ **Fronta přenosu na disk** — další páry čekají a spustí se samy po sobě, výběr podle skutečného volného místa
 - ✅ **Vše přenést na disk** na Přehledu (všechny zahrnuté páry jeden po druhém); Přenos na disk je hlavní tlačítko páru na Přehledu
+- ✅ **Grafy přenosů** na Přehledu (data a průměrná rychlost po dnech / hodinách) a **Přímý přenos** celého páru jedním tlačítkem
 - ✅ **Vše přenést přímo** na Přehledu — přímý přenos všech zahrnutých párů jeden po druhém, hned nebo naplánovaně
 - ✅ **Přímý přenos NAS → NAS** přes SFTP pro menší objemy a mazání přebývajících (průběh, rychlost, odhad času, navázání)
 - ✅ **Výsledky přenosů po souborech** (velikost, rychlost, stav), řazení seznamů podle cesty a velikosti, stránkování po 50

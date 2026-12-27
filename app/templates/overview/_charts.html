@@ -1,0 +1,97 @@
+{# Grafy přenesených dat a rychlosti; přepnutí období i obnovení jednou za minutu vyměňuje jen tento blok. #}
+{% set KIND_LABELS = {'disk': 'Na disk', 'direct': 'Přímo na NAS2'} %}
+{% macro plot(title, ticks, unit) %}
+<figure class="chart">
+  <figcaption class="chart-title">{{ title }}</figcaption>
+  <div class="chart-plot" style="--slots: {{ chart.slots|length }}">
+    {% for t in ticks %}
+    <span class="chart-grid" style="bottom: {{ '%.3f'|format(t / ticks[-1] * 100) }}%"><span class="chart-tick">{{ '0' if not t else (t|filesize|replace(',0 ', ' ')) ~ unit }}</span></span>
+    {% endfor %}
+    {{ caller() }}
+  </div>
+  <div class="chart-axis{% if chart.dense %} chart-axis--dense{% endif %}" style="--slots: {{ chart.slots|length }}" aria-hidden="true">
+    {% for s in chart.slots %}<span>{% if s.label %}<span{% if s.minor %} class="is-minor"{% endif %}>{{ s.label }}</span>{% endif %}</span>{% endfor %}
+  </div>
+</figure>
+{% endmacro %}
+{% macro tip(s, n) %}
+<span class="chart-tip{% if n > chart.slots|length / 2 %} chart-tip--left{% endif %}">
+  <strong>{{ s.title }}</strong>
+  {% for k, label in KIND_LABELS.items() if s[k].bytes %}
+  <span class="chart-tip-row"><i class="chart-key chart-key--{{ k }}"></i>{{ label }}<b>{{ s[k].bytes|filesize }}</b><b>{{ s[k].speed|filesize }}/s</b></span>
+  {% else %}
+  <span class="text-muted">bez přenosu</span>
+  {% endfor %}
+</span>
+{% endmacro %}
+
+<div id="charts-body" class="card-body stack"
+     hx-get="/grafy" hx-trigger="every 60s" hx-swap="outerHTML">
+  <div class="chart-head">
+    <dl class="chart-totals">
+      {% for k, label in KIND_LABELS.items() %}
+      {% set t = chart.totals[k] %}
+      <div>
+        <dt><i class="chart-key chart-key--{{ k }}"></i>{{ label }}</dt>
+        <dd><strong>{{ t.bytes|filesize }}</strong>
+          <span class="text-sm text-muted">{% if t.bytes %}{{ t.files|cz_plural('soubor', 'soubory', 'souborů') }} · průměrně {{ t.speed|filesize }}/s{% else %}nic se nepřenášelo{% endif %}</span></dd>
+      </div>
+      {% endfor %}
+    </dl>
+    <div class="segmented" role="group" aria-label="Období grafů">
+      {% for key, label in chart.ranges.items() %}
+      <button type="button" id="obdobi-{{ key }}" class="segmented-item{% if key == chart.range %} is-active{% endif %}"
+              aria-pressed="{{ 'true' if key == chart.range else 'false' }}"
+              hx-get="/grafy?obdobi={{ key }}" hx-target="#charts-body" hx-swap="outerHTML">{{ label }}</button>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if chart.empty %}
+  <p class="text-sm text-muted">V tomto období se nic nepřenášelo.</p>
+  {% else %}
+  <div class="chart-pair">
+    {% call plot('Přenesená data ' ~ ('po hodinách' if chart.hourly else 'po dnech'), chart.size_ticks, '') %}
+      {% set top = chart.size_ticks[-1] %}
+      {% for s in chart.slots %}
+      <span class="chart-slot">
+        <span class="chart-stack">
+          {% for k in ['direct', 'disk'] if s[k].bytes %}<i class="chart-bar chart-bar--{{ k }}" style="height: {{ '%.3f'|format(s[k].bytes / top * 100) }}%"></i>{% endfor %}
+        </span>
+        {{ tip(s, loop.index) }}
+      </span>
+      {% endfor %}
+    {% endcall %}
+    {% call plot('Průměrná rychlost', chart.speed_ticks, '/s') %}
+      {% set top = chart.speed_ticks[-1] %}
+      <svg class="chart-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        {% for k, segments in chart.lines.items() %}{% for points in segments %}<polyline class="chart-line--{{ k }}" points="{{ points }}"/>{% endfor %}{% endfor %}
+      </svg>
+      {% for s in chart.slots %}
+      <span class="chart-slot">
+        <span class="chart-points">
+          {% for k in KIND_LABELS if s[k].speed %}<i class="chart-dot chart-bar--{{ k }}" style="bottom: {{ '%.3f'|format(s[k].speed / top * 100) }}%"></i>{% endfor %}
+        </span>
+        {{ tip(s, loop.index) }}
+      </span>
+      {% endfor %}
+    {% endcall %}
+  </div>
+
+  <details class="chart-table" id="chart-table">
+    <summary id="chart-table-toggle" class="text-sm text-muted">Zobrazit jako tabulku</summary>
+    <div class="table-wrap">
+      <table class="table table--compact">
+        <thead><tr><th>{{ 'Hodina' if chart.hourly else 'Den' }}</th><th class="num">Na disk</th><th class="num">Rychlost</th><th class="num">Přímo na NAS2</th><th class="num">Rychlost</th></tr></thead>
+        <tbody>
+          {% for s in chart.slots|reverse if s.disk.bytes or s.direct.bytes %}
+          <tr><td>{{ s.title }}</td>
+            {% for k in KIND_LABELS %}<td class="num">{{ s[k].bytes|filesize if s[k].bytes else '—' }}</td><td class="num">{{ (s[k].speed|filesize ~ '/s') if s[k].speed else '—' }}</td>{% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+</div>

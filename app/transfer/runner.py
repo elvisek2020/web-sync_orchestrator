@@ -29,6 +29,7 @@ from app.core.plan import EXTRA, Item
 
 from . import disk
 from .targets import LocalTarget, SftpTarget, as_str, part_name
+from .traffic import TrafficMeter
 from .window import Window
 
 logger = logging.getLogger("sync.transfer")
@@ -171,6 +172,7 @@ class ActiveTransfer:
     window: Window | None = None             # naplánovaný přenos: běží jen v tomto okně
     min_speed: int = 0                       # B/s; 0 = bez hlídání rychlosti (jen přímý přenos)
     min_speed_after: float = 0.0             # s od začátku, než se rychlost hodnotí (rozjezd)
+    meter: TrafficMeter | None = None        # historie přenesených dat pro grafy
     thread: threading.Thread | None = None
 
     @property
@@ -408,6 +410,7 @@ class TransferRunner:
                     if failures_in_row >= MAX_FAILURES_IN_ROW:
                         raise RuntimeError(f"{failures_in_row} chyb za sebou — přenos ukončen: {e}")
 
+            job.meter = TrafficMeter(job.pair_id, job.kind)
             for no, item in enumerate(uploads, 1):
                 progress.check_cancel()
                 self._check_window(job)
@@ -426,6 +429,7 @@ class TransferRunner:
                     done_keys.append(item.key)
                     progress.files_done += 1
                     failures_in_row = 0
+                    job.meter.update(progress.sent, progress.files_done - progress.skipped)
                 except TransferCancelled:
                     raise
                 except Exception as e:  # noqa: BLE001 — chyba jednoho souboru nesmí zastavit ostatní
@@ -455,6 +459,8 @@ class TransferRunner:
                     target.close()
                 except Exception:
                     pass
+            if job.meter:
+                job.meter.update(progress.sent, progress.files_done - progress.skipped, force=True)
             if progress.skipped:
                 progress.log(f"Už bylo na cíli (přeskočeno): {progress.skipped}")
             try:
@@ -502,6 +508,7 @@ class TransferRunner:
         last_error: Exception | None = None
         for attempt in range(1, FILE_RETRIES + 1):
             progress.check_cancel()
+            job.meter.update(progress.sent, progress.files_done - progress.skipped)
             try:
                 offset = target.size(part) or 0
                 if offset > size:
@@ -523,6 +530,7 @@ class TransferRunner:
                         dst.write(chunk)
                         progress.add_bytes(len(chunk))
                         self._watch_speed(job)
+                        job.meter.update(progress.sent, progress.files_done - progress.skipped)
                     target.finish_write(dst)
                 if target.size(part) != size:
                     raise OSError(f"velikost po nahrání nesedí ({target.size(part)} ≠ {size})")
@@ -536,6 +544,8 @@ class TransferRunner:
                 raise
             except Exception as e:  # noqa: BLE001 — výpadek spojení: znovu připojit a navázat
                 last_error = e
+                # čekání na nové spojení se do rychlosti v grafech nepočítá
+                job.meter.update(progress.sent, progress.files_done - progress.skipped, force=True)
                 progress.log(f"Pokus {attempt}/{FILE_RETRIES} u {rel} selhal: {e}")
                 if attempt < FILE_RETRIES:
                     time.sleep(2 * attempt)

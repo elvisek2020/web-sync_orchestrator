@@ -19,6 +19,8 @@ FLASH_MESSAGES = {
     "disk_read": ("success", "Kapacita nastavena podle volného místa na disku."),
     "disk_missing": ("error", "Disk není do kontejneru připojený — zadej kapacitu ručně."),
     "direct_started": ("success", "Přímý přenos spuštěn."),
+    "direct_queued": ("success", "Pár zařazen do fronty — přímý přenos se spustí sám, až doběhne ten před ním."),
+    "direct_not_ready": ("error", "Pár teď přímo přenést nejde — nemá co přenést, nebo u něj něco běží či čeká ve frontě."),
     "direct_none": ("error", "K přímému přenosu není nic označeno."),
     "direct_busy": ("error", "Pár se právě skenuje nebo přenáší — počkej na dokončení."),
     "direct_local_only": ("error", "Přímý přenos jde jen z lokálně připojeného zdroje."),

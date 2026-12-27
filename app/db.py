@@ -209,6 +209,17 @@ SCHEMA_STATEMENTS = [
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS traffic (              -- historie přenesených dat po hodinách (grafy na Přehledu)
+        hour    TEXT NOT NULL,                        -- 2026-12-27T14
+        pair_id INTEGER NOT NULL,                     -- bez cizího klíče: historie přežije smazání páru
+        kind    TEXT NOT NULL,                        -- direct / disk
+        bytes   INTEGER NOT NULL DEFAULT 0,
+        seconds REAL NOT NULL DEFAULT 0,
+        files   INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, pair_id, kind)
+    ) WITHOUT ROWID
+    """,
+    """
     CREATE TABLE IF NOT EXISTS pair_skips (
         pair_id    INTEGER NOT NULL REFERENCES pairs(id) ON DELETE CASCADE,
         key        TEXT NOT NULL,
