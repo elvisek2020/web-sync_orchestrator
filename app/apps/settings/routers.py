@@ -456,9 +456,15 @@ def test_host(
     if error:
         results.append(("Spojení", False, error))
     else:
-        if not password and host_id:
-            stored = settings_db.get_host_secret(int(host_id))
-            password = stored["password"] if stored else ""
+        stored = settings_db.get_host_secret(int(host_id)) if not password and host_id.isdigit() else None
+        if stored and stored["password"]:
+            # Uložené heslo smí jen tam, kam patří — jinak by ho test poslal na jakoukoli zadanou adresu.
+            if any(stored[k] != data[k] for k in ("host", "port", "username")):
+                results.append(("Spojení", False, "Adresa, port nebo uživatel se liší od uloženého hosta — "
+                                                  "pro test zadej heslo znovu."))
+                return templates.TemplateResponse(request, "settings/_test_result.html",
+                                                  {"request": request, "results": results})
+            password = stored["password"]
         try:
             results.append(("Spojení", True, test_connection(dict(data, password=password))))
         except ScanError as e:

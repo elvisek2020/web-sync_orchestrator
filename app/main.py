@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
@@ -65,9 +66,25 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title=settings.app_name, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
+def _foreign_origin(request: Request) -> bool:
+    """Požadavek odeslala jiná stránka než tato aplikace (CSRF). Sec-Fetch-Site prohlížeč posílá jen přes
+    HTTPS a na localhostu, jinak se porovná Origin s Host. Bez obou hlaviček (curl) se požadavek pustí."""
+    site = request.headers.get("sec-fetch-site")
+    if site:
+        return site not in ("same-origin", "none")
+    origin = request.headers.get("origin")
+    if not origin:
+        return False
+    return urlsplit(origin).netloc not in (request.headers.get("host"), request.headers.get("x-forwarded-host"))
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    response = await call_next(request)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and _foreign_origin(request):
+        logger.warning("Odmítnut požadavek z jiné stránky: %s %s", request.method, request.url.path)
+        response = PlainTextResponse("Požadavek přišel z jiné stránky, proto ho aplikace odmítla.", status_code=403)
+    else:
+        response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"

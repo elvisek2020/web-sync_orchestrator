@@ -43,6 +43,42 @@ def test_password_is_write_only(client):
     assert settings_db.get_host_secret(host_id)["password"] == SECRET
 
 
+def test_connection_test_sends_stored_password_only_to_stored_host(client, monkeypatch):
+    used = []
+    monkeypatch.setattr("app.apps.settings.routers.test_connection", lambda host: used.append(host) or "OK")
+    host = {"host": "nas2.local", "port": "22", "username": "u"}
+    client.post("/nastaveni/hosty", data=dict(host, name="NAS2", password=SECRET))
+    saved = dict(host, host_id="1", password="")
+
+    assert "Spojení: OK" in client.post("/nastaveni/hosty-test", data=saved).text
+    assert used.pop()["password"] == SECRET
+    for change in ({"host": "cizi.local"}, {"port": "2222"}, {"username": "jiny"}):
+        r = client.post("/nastaveni/hosty-test", data=dict(saved, **change))
+        assert "zadej heslo znovu" in r.text and SECRET not in r.text, change
+    assert not used
+    # s heslem z formuláře jde otestovat cokoli
+    client.post("/nastaveni/hosty-test", data=dict(saved, host="novy.local", password="nove"))
+    assert (used[0]["host"], used[0]["password"]) == ("novy.local", "nove")
+
+
+@pytest.mark.parametrize("headers, allowed", [
+    ({}, True),                                                             # curl
+    ({"Sec-Fetch-Site": "same-origin", "Origin": "https://sync.example"}, True),   # proxy s přepsaným Host
+    ({"Sec-Fetch-Site": "cross-site"}, False),
+    ({"Sec-Fetch-Site": "same-site"}, False),                               # jiná aplikace na stejné doméně
+    ({"Origin": "http://testserver"}, True),                                # HTTP v místní síti
+    ({"Origin": "http://sync.example", "X-Forwarded-Host": "sync.example"}, True),
+    ({"Origin": "http://cizi.example"}, False),
+    ({"Origin": "null"}, False),
+])
+def test_post_from_foreign_page_is_rejected(client, headers, allowed):
+    r = client.post("/nastaveni/disk", data={"capacity_gb": "500"}, headers=headers, follow_redirects=False)
+    assert r.status_code == (302 if allowed else 403)
+    assert db.get_setting("disk_capacity", "") == ("500000000000" if allowed else "")
+    assert r.headers["X-Frame-Options"] == "DENY"
+    assert client.get("/", headers=headers).status_code == 200              # odkaz odjinud funguje dál
+
+
 def test_full_cycle_local(client, temp_db):
     root = temp_db
     write_file(root, "src/Film (2001)/Film.mkv", b"12345")
