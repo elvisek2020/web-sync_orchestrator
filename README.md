@@ -64,7 +64,8 @@ Aplikace běží jednou, u NAS1 (NAS1 je v kontejneru připojený pro čtení, N
    fronty** — páry se pak spustí samy jeden po druhém (v pořadí zařazení), jakmile předchozí doběhne. Co se z fronty
    zkopíruje, se spočítá až při spuštění a ořízne se podle skutečného volného místa na disku (zbytek zůstane
    v *Kopírovat*). Z fronty jde pár vyřadit v jeho detailu; zrušení běžícího přenosu na disk zruší celou frontu.
-   Pár, který se z fronty spustit nedá (disk plný nebo odpojený), z ní vypadne a důvod je v kartě posledního přenosu.
+   Pár, který se z fronty spustit nedá (disk plný), z ní vypadne a důvod je na Přehledu.
+   Dokud disk není připojený, fronta počká.
 
    Zkopírované soubory se přesunou do záložky **Na disku** a *Kopírovat* se přepočítá na další várku (podle
    kapacity v Nastavení). Můžeš tak připojit další disk (upravit kapacitu) a kopírovat dál, nebo přikopírovat na
@@ -101,6 +102,9 @@ Po přerušení (Ctrl+C, odpojení) stačí skript spustit znovu — soubory, kt
 Soubor, který se nepovede zkopírovat, kopírování nezastaví (pět chyb za sebou ano); skript je nakonec vypíše
 a přebývající soubory v tom případě nemaže.
 
+Skript před kopírováním kontroluje velikost každého souboru podle plánu. Neúplný soubor nebo jinou verzi nekopíruje,
+vypíše ji a skončí nenulovým kódem. Když na disku některý soubor z plánu chybí nebo má jinou velikost, `to-nas` nic nemaže.
+
 Volby skriptu: `--dry-run` (jen ukáže, co by se stalo), `--yes` (na dotazy odpoví „ano“). Skript potřebuje `bash`, `rsync` a `base64`; ověřeno na Linuxu (NAS) i na macOS (bash 3.2, openrsync).
 
 - Pro `to-nas` lze místo kořene disku zadat i přímo složku páru na disku (`<kořen disku>/<pár>`).
@@ -125,6 +129,12 @@ Pro menší objemy — drobné soubory, konflikty, mazání přebývajících �
 Soubor se nahrává pod dočasným názvem `.jméno.syncpart` a přejmenuje se až celý — na NAS2 nikdy nezůstane napůl
 nahraný soubor a přerušený přenos příště **naváže**. Zachová se čas změny. Chyba jednoho souboru přenos nezastaví
 (soubor zůstane označený pro další pokus). Výsledek se hned promítne do čísel páru bez nového skenu.
+**Výpadek spojení** přenos neukončí: až 30 minut čeká (panel i Přehled ukazují *Čekám na spojení s NAS2*), pak naváže.
+Když se spojení neobnoví, pár z fronty v ní zůstane a zkusí se znovu za 15 minut. Před navázáním se porovná konec
+rozpracovaného souboru se zdrojem; když nesedí (soubor se mezitím vyměnil), začne se od začátku.
+
+**Restart aplikace** během přenosu (přímého i na disk): po startu se pár vrátí na začátek fronty a sám pokračuje.
+
 **Minimální rychlost** (*Nastavení → Další volby*, v MB/s, s rozjezdem 1/3/5/10 min): po rozjezdu se hlídá průměr
 odeslaných dat za poslední minutu. Když je nižší, panel to ukáže, rozpracovaný soubor se dokončí a přenos skončí
 se stavem *Zastaveno — pomalé připojení* (s naměřenou rychlostí); zbytek zůstane v záložce *Přímý přenos*,
@@ -153,7 +163,8 @@ Plánovač běží v aplikaci, kontroluje každých 30 s a plán přežije resta
 Jeden čas (např. `21:30`), kdy se každý den samo spustí *Aktualizovat vše*. Stejně jako ruční Aktualizovat
 vyprázdní záložky *Na disku* a *Přímý přenos* a zruší naplánované přímé přenosy — nastav ji proto mimo dobu mezi
 naplánováním a oknem přenosu (např. ráno po konci okna). Zmeškaný termín (restart kontejneru) se dožene nejpozději
-do hodiny; pár, u kterého zrovna běží přenos, se přeskočí. Na Přehledu je čas vidět pod tlačítkem *Aktualizovat vše*.
+do hodiny; pár, u kterého zrovna běží přenos, se přeskočí. Na Přehledu je čas vidět pod tlačítkem *Aktualizovat vše*. Páry, které čekají ve frontě na přenos, automatická
+aktualizace vynechá (sken by jim výběr vyprázdnil).
 
 #### Naplánovaný přímý přenos
 
@@ -332,6 +343,8 @@ Aplikace na `http://localhost:8090`, falešný NAS2: host `nas2`, port `2222`, u
 - ✅ **Přenos na disk z aplikace** místo kroku `to-disk` — průběh, zrušení, navázání, skript a `.sync-plan` na disku
 - ✅ **Fronta přenosu na disk** — další páry čekají a spustí se samy po sobě, výběr podle skutečného volného místa
 - ✅ **Vše přenést na disk** na Přehledu (všechny zahrnuté páry jeden po druhém); Přenos na disk je hlavní tlačítko páru na Přehledu
+- ✅ **Ochrana dat**: změna složky, hosta nebo adresy zahodí staré skeny; soubory s kolidujícím názvem se nemažou ani na druhé straně; názvy jako „Déšť“ se už nepoškodí; `to-nas` kontroluje velikosti souborů
+- ✅ **Odolnější přenosy**: čekání na obnovení spojení, pokračování po restartu, ověřený zápis přes SFTP a vyšší rychlost na lince s odezvou; selhaný přenos je vidět na Přehledu
 - ✅ **Grafy přenosů** na Přehledu (data a průměrná rychlost po dnech / hodinách) a **Přímý přenos** celého páru jedním tlačítkem
 - ✅ **Vše přenést přímo** na Přehledu — přímý přenos všech zahrnutých párů jeden po druhém, hned nebo naplánovaně
 - ✅ **Přímý přenos NAS → NAS** přes SFTP pro menší objemy a mazání přebývajících (průběh, rychlost, odhad času, navázání)

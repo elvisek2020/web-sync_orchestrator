@@ -6,9 +6,12 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from app import db
 from app.apps.pairs import db as pairs_db
+from app.apps.pairs.state import load_overview
 from app.apps.settings import db as settings_db
 from app.main import app
+from app.transfer.runner import ActiveTransfer, TransferProgress, transfer_runner
 
 from .conftest import wait_for_scans, write_file
 
@@ -210,3 +213,88 @@ def test_hidden_attribute_wins_over_display_classes():
 
     css = (Path(__file__).parent.parent / "app/static/css/app.css").read_text(encoding="utf-8")
     assert "[hidden] {\n    display: none !important;" in css
+
+
+def _pair_ab(client, root) -> dict:
+    write_file(root, "src/n.mkv", b"new")
+    write_file(root, "tgtA/info.nfo", b"x")
+    write_file(root, "tgtB/info.nfo", b"cizi soubor")
+    data = {"name": "P", "source_host_id": "", "source_path": "src", "target_host_id": "", "target_path": "tgtA"}
+    client.post("/nastaveni/pary", data=data)
+    client.post("/pary/1/aktualizovat", data={"next": "/"})
+    wait_for_scans()
+    return data
+
+
+def test_changed_folder_drops_old_scan_and_selections(client, temp_db):
+    data = _pair_ab(client, temp_db)
+    pairs_db.set_direct(1, ["info.nfo"], marked=True)
+    pairs_db.set_queued(1, "direct", True)
+    client.post("/nastaveni/pary/1", data=dict(data, name="Jiný název"))          # jen název → sken platí dál
+    assert load_overview().get(1).plan and pairs_db.direct_for_pair(1)
+    client.post("/nastaveni/pary/1", data=dict(data, target_path="tgtB"))
+    st = load_overview().get(1)
+    assert st.plan is None and st.source.current and not st.target.current        # čeká na Aktualizovat
+    assert not pairs_db.direct_for_pair(1) and pairs_db.queue("direct") == []
+    assert (temp_db / "tgtB/info.nfo").exists()
+
+
+def test_pair_cannot_be_changed_or_deleted_while_active(client, temp_db):
+    data = _pair_ab(client, temp_db)
+    transfer_runner._active[1] = ActiveTransfer(1, 1, TransferProgress())
+    try:
+        r = client.post("/nastaveni/pary/1", data=dict(data, target_path="tgtB"))
+        assert r.status_code == 400 and "právě běží sken nebo přenos" in r.text
+        assert "pair_active" in client.post("/nastaveni/pary/1/smazat", follow_redirects=False).headers["location"]
+        assert pairs_db.get_pair(1)["target_path"] == "tgtA"
+    finally:
+        transfer_runner._active.pop(1, None)
+
+
+def test_changed_host_address_drops_scans(client, temp_db):
+    _pair_ab(client, temp_db)
+    host = {"name": "NAS2", "host": "nas2.local", "port": "22", "username": "u", "password": "p"}
+    client.post("/nastaveni/hosty", data=host)
+    db.execute("UPDATE pairs SET target_host_id = 1 WHERE id = 1")
+    client.post("/nastaveni/hosty/1", data=dict(host, username="u2"))
+    assert load_overview().get(1).target.current
+    client.post("/nastaveni/hosty/1", data=dict(host, host="jiny.local"))
+    st = load_overview().get(1)
+    assert st.source.current and not st.target.current
+
+
+def test_keys_in_stored_scans_are_rebuilt_once(client, temp_db):
+    write_file(temp_db, "src/Déšť.mkv", b"x")
+    write_file(temp_db, "tgtA/Déšť.mkv", b"x")
+    client.post("/nastaveni/pary", data={"name": "P", "source_host_id": "", "source_path": "src",
+                                         "target_host_id": "", "target_path": "tgtA"})
+    client.post("/pary/1/aktualizovat", data={"next": "/"})
+    wait_for_scans()
+    db.execute("UPDATE files SET key = 'nesmysl.mkv' WHERE scan_id = (SELECT id FROM scans WHERE side = 'target')")
+    db.set_setting("keys_rebuilt", "")
+    pairs_db._files_cache.clear()
+    assert pairs_db.rebuild_keys() == 1 and pairs_db.rebuild_keys() == 0
+    assert load_overview().get(1).plan.comparison.same_count == 1
+
+
+def test_rebuilt_keys_keep_files_excluded_from_deletion(client, temp_db):
+    write_file(temp_db, "src/a.mkv", b"a")
+    write_file(temp_db, "tgtA/Plášť.mkv", b"x")
+    write_file(temp_db, "src/Déšť.mkv", b"novejsi")
+    write_file(temp_db, "tgtA/Déšť.mkv", b"x")
+    client.post("/nastaveni/pary", data={"name": "P", "source_host_id": "", "source_path": "src",
+                                         "target_host_id": "", "target_path": "tgtA"})
+    client.post("/pary/1/aktualizovat", data={"next": "/"})
+    wait_for_scans()
+    db.execute("UPDATE pairs SET include_extra = 1")
+    # jak je uložila stará verze: poškozený klíč na cíli; uživatel oba vyřadil z mazání
+    target = "scan_id = (SELECT id FROM scans WHERE side = 'target')"
+    db.execute(f"UPDATE files SET key = 'Pl\u169d.mkv' WHERE key = 'Plášť.mkv' AND {target}")
+    db.execute(f"UPDATE files SET key = 'D\u969d.mkv' WHERE key = 'Déšť.mkv' AND {target}")
+    pairs_db.set_skips(1, ["Pl\u169d.mkv", "D\u969d.mkv"], skipped=True)
+    db.set_setting("keys_rebuilt", "")
+    pairs_db._files_cache.clear()
+    pairs_db.rebuild_keys()
+    plan = load_overview().get(1).plan
+    assert not plan.deletions and [i.key for i in plan.comparison.skipped] == ["Plášť.mkv"]
+    assert "Déšť.mkv" in [i.key for i in plan.transfer]          # je i na zdroji → dál se kopíruje

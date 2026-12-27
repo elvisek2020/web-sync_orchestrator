@@ -142,6 +142,7 @@ SCHEMA_STATEMENTS = [
         scheduled         INTEGER NOT NULL DEFAULT 0,      -- přímý přenos naplánovaný do okna
         disk_queued       TEXT NULL,                       -- čas zařazení do fronty přenosu na disk
         direct_queued     TEXT NULL,                       -- čas zařazení do fronty přímého přenosu
+        disk_resume       INTEGER NULL,                    -- zbývající bajty várky na disk přerušené restartem
         created_at        TEXT NOT NULL
     )
     """,
@@ -194,6 +195,7 @@ SCHEMA_STATEMENTS = [
         pair_id      INTEGER NOT NULL REFERENCES pairs(id) ON DELETE CASCADE,
         kind         TEXT NOT NULL DEFAULT 'direct',   -- direct = NAS → NAS, disk = NAS → disk
         status       TEXT NOT NULL,
+        scheduled    INTEGER NULL,                     -- 1 = spuštěný plánovačem v časovém okně
         created_at   TEXT NOT NULL,
         finished_at  TEXT NULL,
         files_total  INTEGER NOT NULL DEFAULT 0,
@@ -280,6 +282,8 @@ ADDED_COLUMNS = [
     ("pairs", "scheduled", "INTEGER NOT NULL DEFAULT 0"),
     ("pairs", "disk_queued", "TEXT NULL"),
     ("pairs", "direct_queued", "TEXT NULL"),
+    ("pairs", "disk_resume", "INTEGER NULL"),
+    ("transfers", "scheduled", "INTEGER NULL"),
 ]
 
 

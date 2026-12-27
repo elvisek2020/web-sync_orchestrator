@@ -75,7 +75,7 @@
       <div class="schedule-text">
         <strong>Ve frontě přenosu na disk · {{ disk_queue_pos }}. v pořadí</strong>
         <span class="text-sm text-muted">
-          {%- if disk_other %}teď se na disk kopíruje pár {{ disk_other }}{% else %}spustí se během chvíle{% endif %}
+          {%- if disk_other %}teď se na disk kopíruje pár {{ disk_other }}{% elif disk_waiting %}čeká na připojení disku{% else %}spustí se během chvíle{% endif %}
           · kolik souborů se zkopíruje, se spočítá až při spuštění podle volného místa na disku
         </span>
       </div>
@@ -93,7 +93,7 @@
       <span class="schedule-icon">{{ icon('upload', 20) }}</span>
       <div class="schedule-text">
         <strong>Ve frontě přímého přenosu · {{ direct_queue_pos }}. v pořadí</strong>
-        <span class="text-sm text-muted">spustí se sám, až doběhne přímý přenos párů před ním · přenese se záložka Přímý přenos</span>
+        <span class="text-sm text-muted">{% if pair.direct_queued > now.isoformat() %}NAS2 nebyl dostupný, další pokus {{ pair.direct_queued|cz_datetime }}{% else %}spustí se sám, až doběhne přímý přenos párů před ním{% endif %} · přenese se záložka Přímý přenos</span>
       </div>
       <form method="post" action="/pary/{{ pair.id }}/primy-prenos/z-fronty">
         <button type="submit" class="btn btn-outline btn-sm">{{ icon('x', 16) }}Vyřadit z fronty</button>

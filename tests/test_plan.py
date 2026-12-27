@@ -37,9 +37,23 @@ def test_nfc_nfd_pair_up():
     assert cmp.same_count == 1 and not cmp.missing and not cmp.extra
 
 
-def test_mojibake_is_fixed_only_in_key():
+def _remote(rel: str, size: int = 1) -> FileRec:
+    return FileRec(rel.encode(), key_from_remote(rel), size, 0)
+
+
+def test_mojibake_pairs_only_with_existing_source_file():
     broken = "Ajťáci".encode("utf-8").decode("cp1252")
-    assert key_from_remote(f"{broken}/x.avi") == "Ajťáci/x.avi"
+    cmp = compare([rec("Ajťáci/x.avi")], [_remote(f"{broken}/x.avi")], NO_EXCLUDES)
+    assert cmp.same_count == 1 and not cmp.missing and not cmp.extra
+    cmp = compare([rec("jiny.avi")], [_remote(f"{broken}/x.avi")], NO_EXCLUDES)
+    assert [i.key for i in cmp.extra] == [f"{broken}/x.avi"]
+
+
+def test_correct_czech_names_are_not_repaired():
+    # tyhle názvy jdou „opravit“ na nesmysl — dřív pak stejný soubor chyběl i přebýval a smazal se
+    names = ["Déšť (2018)/Déšť.mkv", "Plášť.mkv", "Úžas (2017)/Úžas.mkv", "Úšklebek.mkv", "Zvlášť/Zášť.mkv"]
+    cmp = compare([rec(n) for n in names], [_remote(n) for n in names], NO_EXCLUDES)
+    assert cmp.same_count == len(names) and not cmp.missing and not cmp.extra
 
 
 def test_excludes_are_symmetric_and_not_substring():
@@ -72,6 +86,22 @@ def test_collisions_are_problems_not_transfers():
     cmp = compare(src, [], NO_EXCLUDES)
     assert not cmp.missing
     assert len(cmp.problems) == 2 and "Kolize" in cmp.problems[0].problem
+    # jediná kopie na druhé straně není „přebývá“ ani „chybí“
+    one = [FileRec("é.txt".encode(), "é.txt", 1, 0)]
+    cmp = compare(src, one, NO_EXCLUDES)
+    assert not cmp.extra and not cmp.missing and len(cmp.problems) == 2
+    cmp = compare(one, src, NO_EXCLUDES)
+    assert not cmp.extra and not cmp.missing and len(cmp.problems) == 2
+    # na cíli dvě neúplné/staré kopie (přerušené kopírování) → soubor se znovu přenese, nic se nemaže
+    cmp = compare([FileRec("é.txt".encode(), "é.txt", 9, 0)], src, NO_EXCLUDES)
+    assert [(i.key, i.tgt.path) for i in cmp.conflict] == [("é.txt", "é.txt".encode())]
+    assert not cmp.extra and not cmp.missing
+
+
+def test_exclude_pattern_covers_double_encoded_name_on_target():
+    broken = "Příběh.mkv".encode("utf-8").decode("latin-1")
+    cmp = compare([rec("Příběh.mkv"), rec("jiny")], [_remote(broken)], Excluder(["Příběh*"]))
+    assert not cmp.extra
 
 
 def test_exfat_problems():

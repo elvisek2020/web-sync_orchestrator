@@ -3,4 +3,4 @@ uvicorn[standard]>=0.30
 jinja2>=3.1
 python-multipart>=0.0.9
 sqlalchemy>=2.0
-paramiko>=3.4
+paramiko>=4,<6            # app/transfer/targets.py (SftpWriter) používá interní API

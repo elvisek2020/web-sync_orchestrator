@@ -58,16 +58,23 @@ def generate_script(*, pair_name: str, slug: str, plan: PairPlan, source_desc: s
 
     copy_paths = [i.src.path for i in plan.selected]
     copy_bytes = sum(i.src.size for i in plan.selected)
-    replace_paths = [i.tgt.path for i in plan.selected
-                     if i.category == CONFLICT and i.tgt is not None and i.tgt.path != i.src.path]
+    replaced = [i for i in plan.selected
+                if i.category == CONFLICT and i.tgt is not None and i.tgt.path != i.src.path]
     delete_paths = [i.tgt.path for i in plan.deletions]
     delete_bytes = sum(i.tgt.size for i in plan.deletions)
+    # Přejmenování jen velikostí písmen: na Macu / SMB je „film.mkv“ tentýž soubor jako nový „Film.mkv“.
+    wanted = {i.key.casefold(): i.src.path
+              for i in (plan.transfer + plan.comparison.direct + plan.comparison.ondisk + plan.comparison.conflict
+                        + plan.comparison.skipped + plan.comparison.problems) if i.src is not None}
+    delete_same = [wanted.get(i.key.casefold(), b"") for i in plan.deletions]
     sample = plan.comparison.same_sample
 
     lists = {
         "copy": copy_paths,
-        "replace": replace_paths,
+        "replace": [i.tgt.path for i in replaced],
+        "replace_new": [i.src.path for i in replaced],
         "delete": delete_paths,
+        "delete_same": delete_same,
         # Cíl připojený přes síť (např. SMB na Macu) může diakritiku při hledání převést
         # na jiný zápis — mazání proto zkouší i NFC a NFD variantu téže cesty.
         "delete_nfc": [_variant(p, "NFC") for p in delete_paths],
@@ -259,12 +266,16 @@ fi
 
 # ---- co opravdu existuje ve zdroji ----
 COPY_TOTAL="$(count0 "$TMP/copy")"
-MISSING_SRC=0; OK_COUNT=0; OK_BYTES=0
+MISSING_SRC=0; WRONG_SIZE=0; OK_COUNT=0; OK_BYTES=0
+: > "$TMP/wrong"
 : > "$TMP/ok"
 : > "$TMP/ok_sizes"
 : > "$TMP/missing"
 while IFS= read -r -d '' f <&3 && read -r sz <&4; do
-  if [ -f "$SRC_ROOT/$f" ]; then
+  if [ -f "$SRC_ROOT/$f" ] && [ "$(fsize "$SRC_ROOT/$f")" != "$sz" ]; then
+    WRONG_SIZE=$((WRONG_SIZE + 1))
+    printf '%s (má %s B, podle plánu %s B)\n' "$f" "$(fsize "$SRC_ROOT/$f")" "$sz" >> "$TMP/wrong"
+  elif [ -f "$SRC_ROOT/$f" ]; then
     printf '%s\0' "$f" >> "$TMP/ok"
     printf '%s\n' "$sz" >> "$TMP/ok_sizes"
     OK_COUNT=$((OK_COUNT + 1)); OK_BYTES=$((OK_BYTES + sz))
@@ -279,6 +290,14 @@ if [ "$MISSING_SRC" -gt 0 ]; then
   echo "Ve zdroji chybí $MISSING_SRC souborů (přeskočí se), např.:"
   head -n 10 "$TMP/missing" | sed 's/^/  - /'
 fi
+if [ "$WRONG_SIZE" -gt 0 ]; then
+  if [ "$MODE" = to-nas ]; then
+    echo "POZOR: Na disku je $WRONG_SIZE souborů neúplných nebo v jiné verzi — nekopírují se, např.:"
+  else
+    echo "POZOR: $WRONG_SIZE souborů se od skenu změnilo — nekopírují se (v aplikaci dej Aktualizovat), např.:"
+  fi
+  head -n 10 "$TMP/wrong" | sed 's/^/  - /'
+fi
 
 # ---- volné místo na disku ----
 if [ "$MODE" = to-disk ] && [ "$OK_COUNT" -gt 0 ]; then
@@ -289,16 +308,6 @@ if [ "$MODE" = to-disk ] && [ "$OK_COUNT" -gt 0 ]; then
     echo "          (Pokud navazujete na přerušený běh, část už na disku je.)"
     ask "Přesto pokračovat?" n || die "Přerušeno."
   fi
-fi
-
-# ---- konflikty s jinak zapsaným názvem na cíli (NFC/NFD) ----
-REPLACED=0
-if [ "$MODE" = to-nas ] && [ "$(count0 "$TMP/replace")" -gt 0 ]; then
-  while IFS= read -r -d '' f; do
-    if [ -e "$DST_ROOT/$f" ]; then
-      if [ "$DRY_RUN" = 1 ]; then echo "  nahradil by se: $f"; else rm -f -- "$DST_ROOT/$f" && REPLACED=$((REPLACED + 1)); fi
-    fi
-  done < "$TMP/replace"
 fi
 
 # ---- kopírování: po souborech, u každého celkový průběh; průběh souboru ukazuje rsync ----
@@ -388,12 +397,26 @@ else
   echo "Není co kopírovat."
 fi
 
+# ---- konflikty s jinak zapsaným názvem na cíli (NFC/NFD) ----
+# starý zápis se odstraní, až když je nová verze na cíli opravdu celá (a není to tentýž soubor)
+REPLACED=0
+if [ "$MODE" = to-nas ] && [ "$(count0 "$TMP/replace")" -gt 0 ]; then
+  while IFS= read -r -d '' f <&3 && IFS= read -r -d '' new <&4; do
+    [ -e "$DST_ROOT/$f" ] || continue
+    if [ "$DRY_RUN" = 1 ]; then echo "  nahradil by se: $f"; continue; fi
+    size="$(fsize "$SRC_ROOT/$new")"
+    [ -n "$size" ] && [ "$(fsize "$DST_ROOT/$new")" = "$size" ] || continue
+    [ "$DST_ROOT/$f" -ef "$DST_ROOT/$new" ] && continue
+    rm -f -- "$DST_ROOT/$f" && REPLACED=$((REPLACED + 1))
+  done 3<"$TMP/replace" 4<"$TMP/replace_new"
+fi
+
 if [ "$MODE" = to-disk ] && [ "$DRY_RUN" = 0 ] && [ "$COPY_OK" = 1 ]; then
   mkdir -p -- "$DST_ROOT" && printf 'PLAN=%s\nCREATED=%s\n' "$PLAN" "$(date '+%Y-%m-%d %H:%M:%S')" > "$DST_ROOT/.sync-plan"
 fi
 
 # ---- mazání přebývajících souborů na NAS2 ----
-DELETED=0; DELETE_FAILED=0; NOT_FOUND=0
+DELETED=0; DELETE_FAILED=0; NOT_FOUND=0; KEPT=0
 : > "$TMP/notfound"
 DEL_COUNT="$(count0 "$TMP/delete")"
 
@@ -413,6 +436,8 @@ if [ "$MODE" = to-nas ] && [ "$DEL_COUNT" -gt 0 ]; then
   DO_DELETE=0
   if [ "$COPY_OK" != 1 ] && [ "$OK_COUNT" -gt 0 ]; then
     echo "Kopírování neproběhlo bez chyb — mazání přeskočeno."
+  elif [ $((MISSING_SRC + WRONG_SIZE)) -gt 0 ]; then
+    echo "Na disku nejsou všechny soubory z plánu — mazání přeskočeno."
   elif [ "$DRY_RUN" = 1 ]; then
     DO_DELETE=1   # jen projde a spočítá, nic nesmaže
   elif ask "Smazat je z $DST_ROOT?" n; then
@@ -421,10 +446,15 @@ if [ "$MODE" = to-nas ] && [ "$DEL_COUNT" -gt 0 ]; then
     echo "Mazání přeskočeno."
   fi
   if [ "$DO_DELETE" = 1 ]; then
-    while IFS= read -r -d '' f <&3 && IFS= read -r -d '' f_nfc <&4 && IFS= read -r -d '' f_nfd <&5; do
+    while IFS= read -r -d '' f <&3 && IFS= read -r -d '' f_nfc <&4 && IFS= read -r -d '' f_nfd <&5 && IFS= read -r -d '' same <&6; do
       if ! find_target "$f" "$f_nfc" "$f_nfd"; then
         NOT_FOUND=$((NOT_FOUND + 1))
         printf '%s\n' "$f" >> "$TMP/notfound"
+        continue
+      fi
+      # cíl nerozlišuje velikost písmen (Mac, SMB) → je to tentýž soubor jako nový název
+      if [ -n "$same" ] && [ "$FOUND" -ef "$DST_ROOT/$same" ]; then
+        KEPT=$((KEPT + 1))
         continue
       fi
       if [ "$DRY_RUN" = 1 ]; then
@@ -441,7 +471,8 @@ if [ "$MODE" = to-nas ] && [ "$DEL_COUNT" -gt 0 ]; then
       else
         DELETE_FAILED=$((DELETE_FAILED + 1))
       fi
-    done 3<"$TMP/delete" 4<"$TMP/delete_nfc" 5<"$TMP/delete_nfd"
+    done 3<"$TMP/delete" 4<"$TMP/delete_nfc" 5<"$TMP/delete_nfd" 6<"$TMP/delete_same"
+    [ "$KEPT" -gt 0 ] && echo "Ponecháno: $KEPT (od nového názvu se liší jen velikostí písmen — na cíli je to tentýž soubor)"
     if [ "$NOT_FOUND" -gt 0 ]; then
       echo ""
       echo "POZOR: $NOT_FOUND z $DEL_COUNT přebývajících souborů se na cíli nepodařilo najít, např.:"
@@ -457,6 +488,7 @@ echo "========================================"
 echo "  Hotovo ($MODE)"
 echo "    Zkopírováno:           $COPIED z $OK_COUNT (už na cíli: $ALREADY, chyby: $FAILED)"
 echo "    Chybí ve zdroji:       $MISSING_SRC"
+[ "$WRONG_SIZE" -gt 0 ] && echo "    Jiná velikost:         $WRONG_SIZE"
 [ "$MODE" = to-nas ] && echo "    Nahrazeno (NFC/NFD):   $REPLACED"
 if [ "$MODE" = to-nas ]; then
   if [ "$DRY_RUN" = 1 ]; then LABEL="Smazalo by se na cíli:"; else LABEL="Smazáno na cíli:      "; fi
@@ -467,5 +499,6 @@ echo "========================================"
 if [ "$FAILED" -gt 0 ] || [ -n "$STOPPED" ]; then exit 1; fi
 [ "$DELETE_FAILED" -eq 0 ] || exit 1
 if [ "$DRY_RUN" = 0 ] && [ "$NOT_FOUND" -gt 0 ]; then exit 1; fi
+if [ "$WRONG_SIZE" -gt 0 ] || { [ "$MODE" = to-nas ] && [ "$MISSING_SRC" -gt 0 ]; }; then exit 1; fi
 exit 0
 '''

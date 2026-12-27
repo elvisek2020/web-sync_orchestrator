@@ -158,20 +158,29 @@
       {% set tp = st.transfer.progress %}
       <p class="scan-caption" aria-live="polite">
         <span class="pulse-dot" aria-hidden="true"></span>
-        {{ st.transfer.label }}{% if st.transfer.kind == 'direct' %} na NAS2{% endif %}{% if st.transfer.scheduled %} (naplánovaný){% endif %} · {{ tp.percent|round|int }} % · {{ tp.files_done|number }} z {{ tp.files_total|cz_plural('souboru', 'souborů', 'souborů') }}{% if tp.speed %} · {{ tp.speed|filesize }}/s{% endif %}{% if tp.eta is not none %} · zbývá ~{{ tp.eta|duration }}{% endif %}
+        {{ st.transfer.label }}{% if st.transfer.kind == 'direct' %} na NAS2{% endif %}{% if st.transfer.scheduled %} (naplánovaný){% endif %} {%- if tp.phase.startswith('Čekám') %} · {{ tp.phase }}{% endif %} · {{ tp.percent|round|int }} % · {{ tp.files_done|number }} z {{ tp.files_total|cz_plural('souboru', 'souborů', 'souborů') }}{% if tp.speed %} · {{ tp.speed|filesize }}/s{% endif %}{% if tp.eta is not none %} · zbývá ~{{ tp.eta|duration }}{% endif %}
       </p>
       {% elif direct_queue.get(pair.id) %}
       <p class="scan-caption">
-        {{ icon('upload', 14) }}Ve frontě přímého přenosu · {{ direct_queue[pair.id] }}. v pořadí
+        {{ icon('upload', 14) }}Ve frontě přímého přenosu · {% if direct_retry.get(pair.id) %}NAS2 nebyl dostupný, další pokus {{ direct_retry[pair.id]|cz_datetime }}{% else %}{{ direct_queue[pair.id] }}. v pořadí{% endif %}
       </p>
       {% elif disk_queue.get(pair.id) %}
       <p class="scan-caption">
-        {{ icon('hard-drive', 14) }}Ve frontě přenosu na disk · {{ disk_queue[pair.id] }}. v pořadí
+        {{ icon('hard-drive', 14) }}Ve frontě přenosu na disk · {% if disk_waiting %}čeká na připojení disku{% else %}{{ disk_queue[pair.id] }}. v pořadí{% endif %}
       </p>
       {% elif pair.scheduled %}
       <p class="scan-caption">
         {{ icon('clock', 14) }}Naplánovaný přímý přenos · {% if window %}okno {{ window.label }}{% else %}okno není nastavené{% endif %}
       </p>
+      {% endif %}
+
+      {% set bad = problems.get(pair.id) %}
+      {% if bad and not direct_queue.get(pair.id) and not disk_queue.get(pair.id) %}
+        <div class="mt-4">{% call alert('error' if bad.status == 'failed' else 'warn') %}
+          <a href="/pary/{{ pair.id }}">{{ 'Přenos na disk' if bad.kind == 'disk' else 'Přímý přenos' }}
+          {%- if bad.status == 'failed' %} selhal{% elif bad.status == 'slow' %} se zastavil{% else %} skončil s chybami ({{ bad.failed|number }}){% endif %}</a>
+          {%- if bad.error and bad.status in ('failed', 'slow') %} — {{ bad.error.split('\n')[0]|truncate(200) }}{% endif %}
+        {% endcall %}</div>
       {% endif %}
 
       {% for w in st.warnings %}

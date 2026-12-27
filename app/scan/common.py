@@ -16,6 +16,10 @@ class ScanError(Exception):
     """Sken nelze dokončit spolehlivě — žádné tiché přeskakování složek."""
 
 
+class AuthError(ScanError):
+    """NAS odmítl přihlášení — opakovat nemá smysl (a mohl by adresu zablokovat)."""
+
+
 class ScanCancelled(Exception):
     pass
 

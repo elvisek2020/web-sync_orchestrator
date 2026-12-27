@@ -73,6 +73,9 @@ class Scheduler:
         db.set_setting(REFRESH_LAST, day)
         pairs = pairs_db.list_pairs()
         for pair in pairs:
+            if pair["direct_queued"] or pair["disk_queued"]:
+                logger.info("Plánovač: pár %s čeká ve frontě na přenos — neaktualizuje se", pair["name"])
+                continue                           # sken by výběr vyprázdnil a pár by z fronty tiše vypadl
             runner.start_pair(pair["id"])          # pár, který právě přenáší, runner přeskočí
         logger.info("Plánovač: automatická aktualizace %d párů", len(pairs))
         return True

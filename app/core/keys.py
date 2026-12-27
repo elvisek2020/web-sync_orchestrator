@@ -38,8 +38,9 @@ def key_from_local(rel: str) -> str:
 def fix_mojibake(name: str) -> str:
     """Oprava dvojitě kódovaného UTF-8 (převzato ze staré verze ssh_scan.py).
 
-    Některé NASy vrací přes SFTP UTF-8 bajty přečtené jako cp1252/latin-1.
-    Používá se jen pro porovnávací klíč, nikdy pro skutečnou cestu.
+    Některé NASy vrací přes SFTP UTF-8 bajty přečtené jako cp1252/latin-1. Oprava je jen odhad —
+    i správné české názvy (Déšť, Plášť, Úžas) jdou takhle „opravit“ na nesmysl. Proto ji používá
+    jen compare(), a to pouze když opravený název opravdu existuje na zdroji.
     """
     if name.isascii():
         return name
@@ -54,7 +55,17 @@ def fix_mojibake(name: str) -> str:
 
 
 def key_from_remote(rel: str) -> str:
-    return "/".join(nfc(fix_mojibake(seg)) for seg in rel.split("/"))
+    return nfc(rel)
+
+
+def repaired_key(key: str) -> str:
+    """Klíč s odhadem opravy dvojitě kódovaných názvů (viz fix_mojibake)."""
+    return "/".join(nfc(fix_mojibake(seg)) for seg in key.split("/"))
+
+
+def key_from_path(path: bytes) -> str:
+    """Klíč ze skutečné cesty (bajty) — stejný pro obě strany."""
+    return nfc(path.decode("utf-8", "replace"))
 
 
 def has_bad_encoding(key: str) -> bool:

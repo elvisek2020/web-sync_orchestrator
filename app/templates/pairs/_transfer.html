@@ -91,6 +91,7 @@
 {% elif t.status == 'done' %}{% set b_cls, b_text, b_ok = 'badge--warn', 'Hotovo s chybami', false %}
 {% elif t.status == 'cancelled' %}{% set b_cls, b_text, b_ok = 'badge--warn', 'Zrušen', false %}
 {% elif t.status == 'paused' %}{% set b_cls, b_text, b_ok = 'badge--accent', 'Pozastaveno', false %}
+{% elif t.status == 'interrupted' %}{% set b_cls, b_text, b_ok = 'badge--accent', 'Přerušeno restartem', false %}
 {% elif t.status == 'slow' %}{% set b_cls, b_text, b_ok = 'badge--warn', 'Zastaveno — pomalé připojení', false %}
 {% else %}{% set b_cls, b_text, b_ok = 'badge--error', 'Selhal', false %}{% endif %}
 <details class="card" id="transfer-last-{{ t.kind }}">
@@ -124,6 +125,8 @@
       {{ alert('warn', (t.error or 'Rychlost byla pod limitem.') ~ ' Rozpracovaný soubor se dokončil, zbytek zůstal v záložce Přímý přenos.') }}
     {% elif t.status == 'paused' %}
       {{ alert('info', 'Časové okno skončilo — rozpracovaný soubor se dokončil, zbytek zůstal v záložce Přímý přenos a pokračuje v dalším okně' ~ ((' (' ~ window.label ~ ')') if window else '') ~ '.') }}
+    {% elif t.status == 'interrupted' %}
+      {{ alert('info', t.error) }}
     {% elif t.status == 'cancelled' %}
       {% if is_disk %}
         {{ alert('info', 'Přenos byl zrušen. Při dalším spuštění naváže — soubory, které už na disku jsou, se přeskočí. Manifest .sync-plan se zapíše až po dokončení.') }}

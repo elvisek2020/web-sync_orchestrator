@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from datetime import datetime
 
 from app.transfer.runner import split_items, transfer_runner
 
@@ -75,14 +76,17 @@ def _start_next() -> int | None:
     if not queue:
         return None
     overview = load_overview()
+    now = datetime.now().isoformat()
     for pair in queue:
+        if pair["direct_queued"] > now:
+            continue                                  # NAS2 byl nedostupný, další pokus až v tenhle čas
         st = overview.get(pair["id"])
         if st and (st.busy or st.transferring):
             continue
         pairs_db.set_queued(pair["id"], "direct", False)
         if not st or not st.plan or not st.direct_supported or not st.plan.comparison.direct:
             continue
-        if transfer_runner.start(st.pair, st.plan.comparison.direct, st.target.current["id"]):
+        if transfer_runner.start(st.pair, st.plan.comparison.direct, st.target.current["id"], queued=True):
             logger.info("Fronta přímého přenosu: spuštěn pár %s", pair["name"])
             return pair["id"]
     return None

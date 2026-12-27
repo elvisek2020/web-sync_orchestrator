@@ -62,6 +62,10 @@ class ScanRunner:
         with self._lock:
             return bool(self._active)
 
+    def pair_running(self, pair_id: int) -> bool:
+        with self._lock:
+            return any(a.pair_id == pair_id for a in self._active.values())
+
     # --- spouštění ---
 
     def start_pair(self, pair_id: int) -> list[int]:
@@ -182,7 +186,7 @@ class ScanRunner:
                 # s vyprázdněným výběrem skončí i naplánovaný přímý přenos (data se mohla změnit)
                 conn.execute(text("DELETE FROM pair_ondisk WHERE pair_id = :p"), {"p": job.pair_id})
                 conn.execute(text("DELETE FROM pair_direct WHERE pair_id = :p"), {"p": job.pair_id})
-                conn.execute(text("UPDATE pairs SET scheduled = 0 WHERE id = :p"), {"p": job.pair_id})
+                conn.execute(text("UPDATE pairs SET scheduled = 0, disk_resume = NULL WHERE id = :p"), {"p": job.pair_id})
             # Jen poslední stav: starší skeny této strany (i s jejich soubory) pryč.
             conn.execute(
                 text("DELETE FROM scans WHERE pair_id = :p AND side = :side AND id <> :id AND status NOT IN ('queued', 'running')"),

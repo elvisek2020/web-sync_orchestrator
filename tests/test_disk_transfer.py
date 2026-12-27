@@ -439,7 +439,7 @@ def test_swapped_disk_with_io_error_does_not_break_pages(temp_db, disk_root, mon
     info = disk.disk_info()
     assert info["mounted"] and info["io_error"] == "Input/output error"
     assert disk.entries_summary(disk.all_entries())["names"] == ["filmy"]
-    assert not disk.is_file(disk_root / "filmy/a.mkv")
+    assert disk.file_size(disk_root / "filmy/a.mkv") is None
     with TestClient(app) as client:
         page = client.get("/nastaveni")
         assert page.status_code == 200 and "Disk nejde přečíst" in page.text

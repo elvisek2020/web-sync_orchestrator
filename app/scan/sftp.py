@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import posixpath
+import socket
 import stat
 import time
 
@@ -16,7 +17,7 @@ import paramiko
 from app.core.excludes import Excluder
 from app.core.keys import FileRec, key_from_remote
 
-from .common import Progress, ScanCancelled, ScanError, cz_items
+from .common import AuthError, Progress, ScanCancelled, ScanError, cz_items
 
 logger = logging.getLogger("sync.sftp")
 
@@ -41,13 +42,19 @@ class SftpSession:
                 allow_agent=False, look_for_keys=False,
             )
         except paramiko.AuthenticationException as e:
-            raise ScanError(f"Přihlášení k {self.host}:{self.port} selhalo (jméno/heslo): {e}") from e
+            client.close()
+            raise AuthError(f"Přihlášení k {self.host}:{self.port} selhalo (jméno/heslo): {e}") from e
         except Exception as e:
+            client.close()
             raise ScanError(f"Nelze se připojit k {self.host}:{self.port}: {e}") from e
+        self.client = client
         transport = client.get_transport()
         if transport:
             transport.set_keepalive(15)
-        self.client = client
+            # Zmizelá linka nebo zamrzlý NAS: bez limitu by zápis do socketu visel klidně čtvrt hodiny
+            # (časový limit kanálu níže hlídá jen čekání na odpověď).
+            if hasattr(socket, "TCP_USER_TIMEOUT"):
+                transport.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 60_000)
         self.sftp = client.open_sftp()
         self.sftp.get_channel().settimeout(60)
 
@@ -71,6 +78,10 @@ class SftpSession:
                 return fn(self.sftp)
             except (FileNotFoundError, PermissionError, ScanCancelled):
                 raise
+            except UnicodeDecodeError as e:      # opakování nepomůže; spojení je po chybě uprostřed odpovědi
+                self.close()
+                raise ScanError(f"{what}: název „{e.object.decode('utf-8', 'replace')}“ není platné UTF-8 — "
+                                "přejmenuj ho na cíli.") from e
             except ScanError:
                 raise
             except Exception as e:  # výpadek spojení, timeout…

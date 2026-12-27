@@ -75,12 +75,12 @@ def _basic_problem(info: dict) -> str | None:
     return None
 
 
-def is_file(path: Path) -> bool:
-    """Path.is_file(), ale chyba čtení (vadný / vyměněný disk) = soubor není."""
+def file_size(path: Path) -> int | None:
+    """Velikost souboru na disku; None = není tam nebo nejde přečíst."""
     try:
-        return path.is_file()
+        return path.stat().st_size if path.is_file() else None
     except OSError:
-        return False
+        return None
 
 
 def pair_dir(pair: dict) -> Path:

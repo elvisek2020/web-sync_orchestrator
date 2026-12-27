@@ -37,15 +37,20 @@ def _rec(rel: str, size: int) -> FileRec:
     return FileRec(rel.encode("utf-8"), unicodedata.normalize("NFC", rel), size, 0.0)
 
 
+_sizes: dict[str, int] = {}          # skutečné velikosti na NAS1 — plán je má ze skenu stejné
+
+
 def _write(root: Path, rel: str, content: bytes) -> None:
+    if root.name == "nas1":
+        _sizes[rel] = len(content)
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(content)
 
 
 def _plan(copy: list[str], delete: list[str] = (), conflicts: list[tuple[str, str]] = (), same: list[str] = ()) -> PairPlan:
-    items = [Item(_rec(p, 0).key, MISSING, _rec(p, len(p.encode())), None) for p in copy]
-    items += [Item(_rec(s, 0).key, CONFLICT, _rec(s, len(s.encode())), _rec(t, 1)) for s, t in conflicts]
+    items = [Item(_rec(p, 0).key, MISSING, _rec(p, _sizes.get(p, 1)), None) for p in copy]
+    items += [Item(_rec(s, 0).key, CONFLICT, _rec(s, _sizes.get(s, 1)), _rec(t, 1)) for s, t in conflicts]
     cmp = Comparison(same_sample=[(s.encode(), s.encode()) for s in same])
     plan = PairPlan(1, cmp, on_disk=True, include_conflicts=True, include_extra=True)
     plan.transfer = plan.selected = items
@@ -178,7 +183,9 @@ def test_conflict_with_different_target_spelling_is_replaced(dirs, tmp_path):
     r = _run(script, "to-nas", str(dirs["disk"]), str(dirs["nas2"]), "--yes", cwd=dirs["work"])
     assert r.returncode == 0, r.stdout + r.stderr
     names = os.listdir(dirs["nas2"])
-    assert names == [nfc] and (dirs["nas2"] / nfc).read_bytes() == b"new content"
+    # Mac bere oba zápisy jako tentýž soubor → obsah je nový, název zůstane v původním zápisu
+    assert [unicodedata.normalize("NFC", n) for n in names] == [nfc]
+    assert (dirs["nas2"] / names[0]).read_bytes() == b"new content"
 
 
 def test_usage_errors(dirs, tmp_path):
@@ -257,6 +264,7 @@ def test_progress_resume_and_failed_file(dirs, tmp_path):
     blocked.mkdir(parents=True)
     blocked.chmod(0o555)
     _write(dirs["nas2"], "navic.mkv", b"x")
+    _sizes["jiny.mkv"] = len(b"jiny.mkv")
     script2 = _script(tmp_path / "work", _plan(names + ["jiny.mkv"], delete=["navic.mkv"]))
     _write(dirs["disk"], "test/jiny.mkv", b"jiny.mkv")
     (dirs["disk"] / "test/.sync-plan").unlink()
@@ -268,3 +276,51 @@ def test_progress_resume_and_failed_file(dirs, tmp_path):
     assert "POZOR: 4 souborů se nepodařilo zkopírovat" in r.stdout
     assert (dirs["nas2"] / "jiny.mkv").read_bytes() == b"jiny.mkv"
     assert "mazání přeskočeno" in r.stdout and (dirs["nas2"] / "navic.mkv").exists()
+
+
+def test_to_nas_refuses_incomplete_file_and_skips_deletion(dirs, tmp_path):
+    _write(dirs["nas1"], "f.mkv", b"0123456789")
+    _write(dirs["nas1"], "novy/g.mkv", b"g")
+    script = _script(tmp_path, _plan(["f.mkv", "novy/g.mkv"], delete=["stary/g.mkv"]))
+    assert _run(script, "to-disk", str(dirs["nas1"]), str(dirs["disk"]), cwd=dirs["work"]).returncode == 0
+    _write(dirs["disk"], "test/f.mkv", b"012")                    # useknutý soubor na disku
+    _write(dirs["nas2"], "f.mkv", b"dobra starsi verze")
+    _write(dirs["nas2"], "stary/g.mkv", b"g")
+    r = _run(script, "to-nas", str(dirs["disk"]), str(dirs["nas2"]), "--yes", cwd=dirs["work"])
+    assert r.returncode == 1
+    assert "neúplných nebo v jiné verzi" in r.stdout and "má 3 B, podle plánu 10 B" in r.stdout
+    assert (dirs["nas2"] / "f.mkv").read_bytes() == b"dobra starsi verze"
+    assert (dirs["nas2"] / "novy/g.mkv").exists()
+    assert (dirs["nas2"] / "stary/g.mkv").exists() and "mazání přeskočeno" in r.stdout
+
+
+def test_old_spelling_stays_when_new_version_is_not_on_disk(dirs, tmp_path):
+    nfc = "Pohádka 2.mkv"
+    nfd = unicodedata.normalize("NFD", nfc)
+    _write(dirs["nas2"], nfd, b"old")
+    (dirs["disk"] / "test").mkdir()
+    script = _script(tmp_path, _plan([], conflicts=[(nfc, nfd)]))
+    r = _run(script, "to-nas", str(dirs["disk"]), str(dirs["nas2"]), "--yes", cwd=dirs["work"])
+    assert r.returncode == 1 and "Nahrazeno (NFC/NFD):   0" in r.stdout
+    assert [p.read_bytes() for p in dirs["nas2"].iterdir()] == [b"old"]
+
+
+def test_to_disk_skips_file_changed_since_scan(dirs, tmp_path):
+    _write(dirs["nas1"], "a.mkv", b"a")
+    script = _script(tmp_path, _plan(["a.mkv"]))
+    (dirs["nas1"] / "a.mkv").write_bytes(b"delsi verze")
+    r = _run(script, "to-disk", str(dirs["nas1"]), str(dirs["disk"]), "--yes", cwd=dirs["work"])
+    assert r.returncode == 1 and "se od skenu změnilo" in r.stdout
+    assert not (dirs["disk"] / "test/a.mkv").exists()
+
+
+def test_case_only_rename_never_leaves_target_without_the_file(dirs, tmp_path):
+    # na cíli bez rozlišení velikosti písmen (Mac) je to tentýž soubor, na Linuxu dva
+    _write(dirs["nas1"], "Film.mkv", b"film")
+    _write(dirs["nas2"], "film.mkv", b"film")
+    script = _script(tmp_path, _plan(["Film.mkv"], delete=["film.mkv"]))
+    assert _run(script, "to-disk", str(dirs["nas1"]), str(dirs["disk"]), cwd=dirs["work"]).returncode == 0
+    r = _run(script, "to-nas", str(dirs["disk"]), str(dirs["nas2"]), "--yes", cwd=dirs["work"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (dirs["nas2"] / "Film.mkv").read_bytes() == b"film"
+    assert len(os.listdir(dirs["nas2"])) == 1

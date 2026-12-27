@@ -5,7 +5,8 @@ Zásady:
 - běží na pozadí ve vlákně; průběh je v paměti (UI se ptá každou sekundu);
 - soubor se nahrává pod dočasným názvem (.jmeno.syncpart) a přejmenuje se až celý —
   na cíli nikdy nezůstane napůl nahraný soubor; přerušené nahrávání příště naváže;
-- chyba jednoho souboru přenos nezastaví, výpadek spojení se zkusí znovu (navázáním);
+- chyba jednoho souboru přenos nezastaví; při výpadku spojení se čeká a pak naváže;
+- průběh se každou minutu ukládá do DB, po restartu aplikace přenos sám pokračuje;
 - soubor, který už na cíli celý je (navázání po přerušení), se přeskočí;
 - přímý přenos promítne výsledek do posledního skenu cíle, takže čísla u páru sedí hned;
   přenos na disk uloží na disk i skript a po úplném dokončení manifest .sync-plan.
@@ -20,12 +21,13 @@ import time
 import traceback
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app import db
 from app.config import settings
 from app.core.keys import FileRec
 from app.core.plan import EXTRA, Item
+from app.scan.common import AuthError
 
 from . import disk
 from .targets import LocalTarget, SftpTarget, as_str, part_name
@@ -36,7 +38,14 @@ logger = logging.getLogger("sync.transfer")
 
 CHUNK = 256 * 1024
 FILE_RETRIES = 3
-SPEED_WINDOW = 5.0            # sekund pro klouzavý průměr rychlosti
+RESUME_CHECK = 1024 * 1024    # tolik posledních bajtů rozpracovaného souboru se před navázáním porovná se zdrojem
+SPEED_WINDOW = 20.0           # sekund pro klouzavý průměr rychlosti
+SPEED_SAMPLE = 0.25           # sekund mezi vzorky rychlosti
+RECONNECT_FOR = 30 * 60.0     # sekund: tak dlouho se čeká na obnovení spojení s NAS2
+RECONNECT_PAUSES = (5, 10, 20, 40, 60)   # sekund mezi pokusy (poslední se opakuje)
+RECONNECT_FUTILE = 5          # výpadků po sobě, při kterých se soubor neposunul dál → chyba souboru
+RETRY_QUEUED = timedelta(minutes=15)     # pár z fronty, když je NAS2 nedostupný: další pokus
+CHECKPOINT = 60.0             # sekund mezi uložením průběhu do DB
 MAX_FAILURES_IN_ROW = 5       # pak se přenos ukončí (nejspíš je cíl nedostupný)
 SLOW_WINDOW = 60.0            # sekund: průměr rychlosti pro hlídání minimální rychlosti
 SLOW_MIN_SPAN = 10.0          # sekund dat nejméně, než se průměr hodnotí
@@ -52,6 +61,14 @@ class WindowClosed(Exception):
 
 class TooSlow(Exception):
     """Průměrná rychlost byla pod limitem — rozpracovaný soubor se dokončil, další už nezačne."""
+
+
+class ConnectionLost(Exception):
+    """Spojení s cílem se nepodařilo obnovit."""
+
+
+class SourceChanged(OSError):
+    """Zdrojový soubor se během kopírování změnil — kopie by byla slepená ze dvou verzí."""
 
 
 @dataclass
@@ -72,6 +89,7 @@ class TransferProgress:
     started: float = field(default_factory=time.monotonic)
     cancel: threading.Event = field(default_factory=threading.Event)
     samples: deque = field(default_factory=lambda: deque(maxlen=200))
+    resumed_from: int = 0         # odkud se u aktuálního souboru naposledy navázalo
     sent: int = 0                 # bajty opravdu odeslané (bez skoků navázání/přeskočení) — pro limit rychlosti
     slow_samples: deque = field(default_factory=deque)   # (čas, sent) za posledních SLOW_WINDOW s
     slow: tuple | None = None     # (průměrná rychlost, limit) — pod limitem, po souboru se zastaví
@@ -99,14 +117,22 @@ class TransferProgress:
         self.current_done += n
         self.sent += n
         now = time.monotonic()
-        self.samples.append((now, self.bytes_done))
-        self.slow_samples.append((now, self.sent))
+        if not self.samples or now - self.samples[-1][0] >= SPEED_SAMPLE:
+            self.samples.append((now, self.bytes_done))
+        if not self.slow_samples or now - self.slow_samples[-1][0] >= SPEED_SAMPLE:
+            self.slow_samples.append((now, self.sent))
         while self.slow_samples and now - self.slow_samples[0][0] > SLOW_WINDOW:
             self.slow_samples.popleft()
 
     def reset_speed(self) -> None:
         """Skok v počtu bajtů (navázání, přeskočený soubor) nemá zkreslit zobrazenou rychlost."""
         self.samples.clear()
+
+    def drop_current(self) -> None:
+        """Nedokončený soubor do průběhu nezapočítávat."""
+        self.bytes_done -= self.current_done
+        self.current_done = 0
+        self.reset_speed()
 
     def average_speed(self) -> float | None:
         """Průměrná rychlost za posledních SLOW_WINDOW s; None = zatím málo dat."""
@@ -172,6 +198,10 @@ class ActiveTransfer:
     window: Window | None = None             # naplánovaný přenos: běží jen v tomto okně
     min_speed: int = 0                       # B/s; 0 = bez hlídání rychlosti (jen přímý přenos)
     min_speed_after: float = 0.0             # s od začátku, než se rychlost hodnotí (rozjezd)
+    queued: bool = False                     # spuštěný z fronty (při nedostupném NAS2 se do ní vrátí)
+    retry_at: datetime | None = None         # NAS2 byl nedostupný → další pokus z fronty
+    unreachable: bool = False                # přenos skončil kvůli nedostupnému cíli
+    checkpoint: float = field(default_factory=time.monotonic)
     meter: TrafficMeter | None = None        # historie přenesených dat pro grafy
     thread: threading.Thread | None = None
 
@@ -240,13 +270,40 @@ class TransferRunner:
         with self._lock:
             return any(j.kind == "direct" for j in self._active.values())
 
-    def start(self, pair: dict, items: list[Item], target_scan_id: int, window: Window | None = None) -> int | None:
+    def save_all(self) -> None:
+        """Uloží průběh běžících přenosů (při vypínání aplikace — po startu na něj navážou)."""
+        with self._lock:
+            jobs = list(self._active.values())
+        for job in jobs:
+            self._save_progress(job, force=True)
+
+    @staticmethod
+    def _save_progress(job: ActiveTransfer, force: bool = False) -> None:
+        from app.apps.pairs import db as pairs_db
+
+        now = time.monotonic()
+        if not force and now - job.checkpoint < CHECKPOINT:
+            return
+        job.checkpoint = now
+        try:
+            pairs_db.save_transfer_progress(job.transfer_id, files_done=job.progress.files_done,
+                                            bytes_done=job.progress.bytes_done, results=list(job.progress.results))
+        except Exception:  # noqa: BLE001 — průběžný záznam nesmí shodit přenos
+            logger.exception("%s #%d: průběh se nepodařilo uložit", job.label, job.transfer_id)
+
+    def start(self, pair: dict, items: list[Item], target_scan_id: int, window: Window | None = None,
+              queued: bool = False) -> int | None:
         """Přímý přenos NAS → NAS pro označené položky. S oknem = naplánovaný: po konci okna
-        další soubor nezačne a přenos skončí jako „pozastavený“. None = u páru už něco běží."""
+        další soubor nezačne a přenos skončí jako „pozastavený“. Z fronty (queued) se pár při
+        nedostupném NAS2 do fronty vrátí. None = u páru už něco běží."""
         from app.apps.pairs import db as pairs_db
         from app.apps.pairs.state import invalidate_scan
 
         uploads, deletions = split_items(items)
+        waiting = (pairs_db.get_pair(pair["id"]) or {}).get("direct_queued")   # spuštěný ručně, i když čekal ve frontě
+
+        def prepare(job: ActiveTransfer) -> None:
+            pairs_db.dequeue(pair["id"], "direct")            # jinak by se později spustil ještě jednou sám
 
         def finish(job: ActiveTransfer, status: str, added: list[FileRec], removed_keys: list[str],
                    done_keys: list[str]) -> None:
@@ -256,9 +313,14 @@ class TransferRunner:
             invalidate_scan(target_scan_id)
             if job.scheduled and status in ("done", "cancelled"):
                 pairs_db.set_scheduled(pair["id"], False)     # vše prošlo (nebo zrušeno) → plán hotový
+            if job.queued and job.unreachable:
+                at = datetime.now() + RETRY_QUEUED
+                pairs_db.set_queued(pair["id"], "direct", True, at=at)
+                job.progress.log(f"Pár zůstává ve frontě, další pokus v {at:%H:%M}.")
 
         return self._launch(pair, "direct", uploads, deletions, dest="NAS2", window=window,
-                            make_target=lambda: self._make_target(pair), prepare=None, finish=finish)
+                            queued=queued or bool(waiting and not window),
+                            make_target=lambda: self._make_target(pair), prepare=prepare, finish=finish)
 
     def start_disk(self, pair: dict, plan, *, script_name: str, make_script) -> int | None:
         """Přenos na disk: soubory ze záložky Kopírovat do <disk>/<slug>/.
@@ -270,13 +332,25 @@ class TransferRunner:
         kopíruje jiný pár."""
         from dataclasses import replace
 
+        from app.apps.pairs import db as pairs_db
+
         uploads = [i for i in plan.selected if i.src is not None]
         root = disk.pair_dir(pair)
         manifest = root / disk.MANIFEST
         script = settings.disk_path / script_name
 
+        source_root = settings.local_root / pair["source_path"].strip("/")
+
         def on_this_disk(items):
-            return [i for i in items if disk.is_file(root / as_str(i.src.path))]
+            """Soubory, které na tomto disku leží celé, s jejich skutečnou velikostí (skript ji kontroluje).
+            Velikost musí odpovídat skenu nebo dnešnímu zdroji — jinak je to jiná verze z dřívějška."""
+            found = []
+            for i in items:
+                size = disk.file_size(root / as_str(i.src.path))
+                if size is None or (size != i.src.size and size != disk.file_size(source_root / as_str(i.src.path))):
+                    continue
+                found.append(i if size == i.src.size else replace(i, src=replace(i.src, size=size)))
+            return found
 
         def write_script(disk_plan, job: ActiveTransfer, with_manifest: bool) -> None:
             script.write_text(make_script(disk_plan), encoding="utf-8")
@@ -287,6 +361,7 @@ class TransferRunner:
                                  f"páru na disku (plán {disk_plan.plan_hash()}).")
 
         def prepare(job: ActiveTransfer) -> None:
+            pairs_db.dequeue(pair["id"], "disk")
             root.mkdir(parents=True, exist_ok=True)
             # během kopírování: skript se vším, co na disku bude; manifest až na konci
             write_script(replace(plan, selected=on_this_disk(plan.comparison.ondisk) + uploads), job,
@@ -296,7 +371,6 @@ class TransferRunner:
 
         def finish(job: ActiveTransfer, status: str, added: list[FileRec], removed_keys: list[str],
                    done_keys: list[str]) -> None:
-            from app.apps.pairs import db as pairs_db
             from app.apps.pairs.state import load_overview
 
             pairs_db.add_ondisk(pair["id"], done_keys)       # i po zrušení: co se zkopírovalo, na disku je
@@ -309,7 +383,7 @@ class TransferRunner:
                             make_target=lambda: LocalTarget(str(root)), prepare=prepare, finish=finish)
 
     def _launch(self, pair: dict, kind: str, uploads: list[Item], deletions: list[Item], *, dest: str,
-                make_target, prepare, finish, window: Window | None = None) -> int | None:
+                make_target, prepare, finish, window: Window | None = None, queued: bool = False) -> int | None:
         from app.apps.pairs import db as pairs_db
 
         bytes_total = sum(i.src.size for i in uploads)
@@ -320,11 +394,12 @@ class TransferRunner:
                 return None                          # na disk vždy jen jeden přenos
             transfer_id = pairs_db.create_transfer(
                 pair["id"], kind=kind, files_total=len(uploads), bytes_total=bytes_total,
-                delete_total=len(deletions),
+                delete_total=len(deletions), scheduled=window is not None,
             )
             progress = TransferProgress(files_total=len(uploads), bytes_total=bytes_total,
                                         delete_total=len(deletions))
-            job = ActiveTransfer(transfer_id, pair["id"], progress, kind=kind, dest=dest, window=window)
+            job = ActiveTransfer(transfer_id, pair["id"], progress, kind=kind, dest=dest, window=window,
+                                 queued=queued)
             if kind == "direct":
                 job.min_speed, job.min_speed_after = speed_limit()
             job.thread = threading.Thread(
@@ -357,6 +432,63 @@ class TransferRunner:
             progress.slow = (avg, job.min_speed)
             progress.log(f"Rychlost {rate(avg)} je pod limitem {rate(job.min_speed)} — "
                          "rozpracovaný soubor se dokončí a přenos se zastaví.")
+
+    def _with_reconnect(self, job: ActiveTransfer, target, action):
+        """Provede akci s jedním souborem; při výpadku spojení počká na jeho obnovení a zopakuje ji."""
+        progress = job.progress
+        futile, best, progress.resumed_from = 0, -1, 0
+        while True:
+            try:
+                return action()
+            except (TransferCancelled, WindowClosed):
+                raise
+            except Exception as e:  # noqa: BLE001
+                if not target.connection_lost(e):
+                    raise
+                # posun = cíl má potvrzený větší kus souboru než minule (odeslaná data nic neříkají)
+                futile = 1 if progress.resumed_from > best else futile + 1
+                best = max(best, progress.resumed_from)
+                if futile > RECONNECT_FUTILE:
+                    raise                            # spojení jde navázat, ale tenhle soubor ho pokaždé shodí
+                if futile > 1:
+                    progress.cancel.wait(RECONNECT_PAUSES[min(futile - 2, len(RECONNECT_PAUSES) - 1)])
+                self._reconnect(job, target, e)
+
+    def _reconnect(self, job: ActiveTransfer, target, reason: Exception) -> None:
+        progress = job.progress
+        phase, progress.phase = progress.phase, "Čekám na spojení s NAS2"
+        progress.reset_speed()
+        progress.log(f"Spojení vypadlo ({reason}) — čekám na obnovení, nejdéle {RECONNECT_FOR / 60:.0f} min.")
+        deadline, rejected, attempt = time.monotonic() + RECONNECT_FOR, 0, 0
+        while True:
+            progress.check_cancel()
+            if job.window and not job.window.contains(datetime.now()):
+                raise WindowClosed()
+            try:
+                target.close()
+                target.connect()
+                break
+            except Exception as e:  # noqa: BLE001
+                rejected += isinstance(e, AuthError)      # po startu NASu může přihlášení chvíli selhávat
+                pause = RECONNECT_PAUSES[min(attempt, len(RECONNECT_PAUSES) - 1)]
+                attempt += 1
+                if rejected >= 3 or time.monotonic() + pause > deadline:
+                    raise ConnectionLost(f"Spojení s NAS2 se nepodařilo obnovit: {e}") from e
+            progress.cancel.wait(pause)
+        progress.log("Spojení obnoveno, pokračuji.")
+        progress.phase = phase
+        # výpadek se nepočítá do hlídání minimální rychlosti ani do rychlosti v grafech
+        progress.slow_samples.clear()
+        progress.slow_samples.append((time.monotonic(), progress.sent))
+
+    @staticmethod
+    def _delete(progress: TransferProgress, target, item: Item, rel: str) -> None:
+        if target.size(rel) is None:
+            progress.result(rel, "gone", size=item.tgt.size)
+        else:
+            target.remove(rel)
+            target.remove_empty_dirs(posixpath.dirname(rel))
+            progress.result(rel, "deleted", size=item.tgt.size)
 
     def _make_target(self, pair: dict):
         host_id = pair["target_host_id"]
@@ -392,12 +524,7 @@ class TransferRunner:
                 rel = as_str(item.tgt.path)
                 progress.phase, progress.current, progress.current_size, progress.current_done = "Mažu", rel, 0, 0
                 try:
-                    if target.size(rel) is None:
-                        progress.result(rel, "gone", size=item.tgt.size)
-                    else:
-                        target.remove(rel)
-                        target.remove_empty_dirs(posixpath.dirname(rel))
-                        progress.result(rel, "deleted", size=item.tgt.size)
+                    self._with_reconnect(job, target, lambda: self._delete(progress, target, item, rel))
                     progress.deleted += 1
                     removed_keys.append(item.key)
                     done_keys.append(item.key)
@@ -417,29 +544,31 @@ class TransferRunner:
                 progress.current_no = no
                 rel = as_str(item.src.path)
                 try:
-                    rec = self._upload(job, target, source_root, item, rel)
+                    rec = self._with_reconnect(job, target,
+                                               lambda: self._upload(job, target, source_root, item, rel))
                     added.append(rec)
                     if job.kind == "direct" and item.tgt is not None and item.tgt.path != item.src.path:
                         # konflikt s jinak zapsaným názvem na cíli (NFC/NFD) — starou verzi odstranit
                         try:
                             target.remove(as_str(item.tgt.path))
-                        except OSError:
+                        except Exception:  # noqa: BLE001 — nový soubor už na cíli je
                             pass
-                    removed_keys.append(item.key)
+                    removed_keys += {item.key, item.tgt.key} if item.tgt is not None else {item.key}
                     done_keys.append(item.key)
                     progress.files_done += 1
                     failures_in_row = 0
                     job.meter.update(progress.sent, progress.files_done - progress.skipped)
-                except TransferCancelled:
+                    self._save_progress(job)
+                except (TransferCancelled, WindowClosed, ConnectionLost):
                     raise
                 except Exception as e:  # noqa: BLE001 — chyba jednoho souboru nesmí zastavit ostatní
                     progress.failed += 1
                     failures_in_row += 1
                     progress.errors.append(f"{rel}: {e}")
                     progress.result(rel, "error", str(e), size=item.src.size)
-                    progress.bytes_done -= progress.current_done          # nezapočítávat nedokončený soubor
                     if failures_in_row >= MAX_FAILURES_IN_ROW:
-                        raise RuntimeError(f"{failures_in_row} chyb za sebou — přenos ukončen: {e}")
+                        kind = ConnectionLost if target.connection_lost(e) else RuntimeError
+                        raise kind(f"{failures_in_row} chyb za sebou — přenos ukončen: {e}")
             status = "done"
         except TransferCancelled as e:
             status, error = "cancelled", str(e)
@@ -451,7 +580,9 @@ class TransferRunner:
             avg, limit = progress.slow
             error = f"Průměrná rychlost {rate(avg)} byla pod limitem {rate(limit)} (pomalé připojení)."
         except Exception as e:  # noqa: BLE001
-            error = f"{e}\n\n{traceback.format_exc()}"
+            job.unreachable = isinstance(e, ConnectionLost) or (
+                target is not None and target.connection_lost(e) and not isinstance(e, AuthError))
+            error = str(e) if job.unreachable or isinstance(e, AuthError) else f"{e}\n\n{traceback.format_exc()}"
             progress.log(f"CHYBA: {e}")
         finally:
             if target is not None:
@@ -489,72 +620,93 @@ class TransferRunner:
                         progress.elapsed)
 
     def _upload(self, job: ActiveTransfer, target, source_root, item: Item, rel: str) -> FileRec:
+        """Přenese soubor; chybu zápisu zkusí znovu (naváže), výpadek spojení řeší `_with_reconnect`."""
         progress = job.progress
+        progress.phase = "Kopíruji" if job.kind == "disk" else "Nahrávám"
+        progress.current, progress.current_size, progress.current_done = rel, item.src.size, 0
         local = os.path.join(source_root, rel)
+        for attempt in range(1, FILE_RETRIES + 1):
+            progress.check_cancel()
+            job.meter.update(progress.sent, progress.files_done - progress.skipped)
+            try:
+                return self._send(job, target, local, item, rel)
+            except TransferCancelled:
+                raise
+            except Exception as e:  # noqa: BLE001
+                progress.drop_current()
+                # čekání na další pokus se do rychlosti v grafech nepočítá
+                job.meter.update(progress.sent, progress.files_done - progress.skipped, force=True)
+                if target.connection_lost(e) or isinstance(e, SourceChanged) or not os.path.lexists(local):
+                    raise
+                progress.log(f"Pokus {attempt}/{FILE_RETRIES} u {rel} selhal: {e}")
+                if attempt == FILE_RETRIES:
+                    raise
+            progress.cancel.wait(2 * attempt)
+        raise AssertionError("nedosažitelné")
+
+    def _send(self, job: ActiveTransfer, target, local: str, item: Item, rel: str) -> FileRec:
+        progress = job.progress
         st = os.stat(local)
         size, mtime = st.st_size, st.st_mtime
+        done = FileRec(rel.encode("utf-8", "surrogateescape"), item.key, size, mtime)
         part = part_name(rel)
-        phase = "Kopíruji" if job.kind == "disk" else "Nahrávám"
-        progress.phase, progress.current, progress.current_size, progress.current_done = phase, rel, size, 0
+        progress.current_size = size
         if target.size(rel) == size:
             # už je na cíli celý (navázání po přerušení) — nekopírovat znovu
             progress.skipped += 1
             progress.result(rel, "skipped", size=size)
             progress.bytes_done += size
             progress.reset_speed()                   # skok o přeskočená data nemá zkreslit rychlost
-            return FileRec(rel.encode("utf-8", "surrogateescape"), item.key, size, mtime)
+            return done
         target.makedirs(posixpath.dirname(rel))
+        offset = self._resume_offset(progress, target, local, part, rel, size)
+        progress.resumed_from = offset
+        if offset:
+            progress.bytes_done += offset
+            progress.current_done = offset
+            progress.reset_speed()                   # skok o navázaná data nemá zkreslit rychlost
+        file_started, file_sent = time.monotonic(), progress.sent
+        with open(local, "rb") as src, target.open_write(part, offset) as dst:
+            src.seek(offset)
+            while True:
+                progress.check_cancel()
+                chunk = src.read(CHUNK)
+                if not chunk:
+                    break
+                dst.write(chunk)
+                progress.add_bytes(len(chunk))
+                self._watch_speed(job)
+                job.meter.update(progress.sent, progress.files_done - progress.skipped)
+            target.finish_write(dst)
+        after = os.stat(local)
+        if (after.st_size, after.st_mtime_ns) != (size, st.st_mtime_ns):
+            target.remove(part)
+            raise SourceChanged("Soubor se na zdroji během kopírování změnil — přenese se příště.")
+        if target.size(part) != size:
+            raise OSError(f"velikost po nahrání nesedí ({target.size(part)} ≠ {size})")
+        target.replace(part, rel)
+        try:
+            target.set_mtime(rel, mtime)
+        except Exception as e:  # noqa: BLE001 — soubor je na cíli celý, čas změny se k porovnání nepoužívá
+            progress.log(f"{rel}: čas změny se nepodařilo nastavit ({e})")
+        took = time.monotonic() - file_started
+        progress.result(rel, "ok", size=size, speed=(progress.sent - file_sent) / took if took > 0 else None)
+        return done
 
-        last_error: Exception | None = None
-        for attempt in range(1, FILE_RETRIES + 1):
-            progress.check_cancel()
-            job.meter.update(progress.sent, progress.files_done - progress.skipped)
-            try:
-                offset = target.size(part) or 0
-                if offset > size:
-                    offset = 0                                      # rozpracovaná verze je větší → znovu
-                if offset:
-                    progress.log(f"Navazuji {rel} od {offset} B")
-                progress.bytes_done += offset - progress.current_done
-                progress.current_done = offset
-                if offset:
-                    progress.reset_speed()       # skok o navázaná data nemá zkreslit rychlost
-                file_started, file_sent = time.monotonic(), progress.sent
-                with open(local, "rb") as src, target.open_write(part, offset) as dst:
-                    src.seek(offset)
-                    while True:
-                        progress.check_cancel()
-                        chunk = src.read(CHUNK)
-                        if not chunk:
-                            break
-                        dst.write(chunk)
-                        progress.add_bytes(len(chunk))
-                        self._watch_speed(job)
-                        job.meter.update(progress.sent, progress.files_done - progress.skipped)
-                    target.finish_write(dst)
-                if target.size(part) != size:
-                    raise OSError(f"velikost po nahrání nesedí ({target.size(part)} ≠ {size})")
-                target.replace(part, rel)
-                target.set_mtime(rel, mtime)
-                took = time.monotonic() - file_started
-                progress.result(rel, "ok", size=size,
-                                speed=(progress.sent - file_sent) / took if took > 0 else None)
-                return FileRec(rel.encode("utf-8", "surrogateescape"), item.key, size, mtime)
-            except TransferCancelled:
-                raise
-            except Exception as e:  # noqa: BLE001 — výpadek spojení: znovu připojit a navázat
-                last_error = e
-                # čekání na nové spojení se do rychlosti v grafech nepočítá
-                job.meter.update(progress.sent, progress.files_done - progress.skipped, force=True)
-                progress.log(f"Pokus {attempt}/{FILE_RETRIES} u {rel} selhal: {e}")
-                if attempt < FILE_RETRIES:
-                    time.sleep(2 * attempt)
-                    try:
-                        target.close()
-                        target.connect()
-                    except Exception as ce:  # noqa: BLE001
-                        last_error = ce
-        raise last_error or OSError("nahrání selhalo")
+    @staticmethod
+    def _resume_offset(progress: TransferProgress, target, local: str, part: str, rel: str, size: int) -> int:
+        """Odkud navázat. Rozpracovaný soubor může být z jiné verze zdroje (nebo mít konec poškozený
+        výpadkem proudu) — naváže se, jen když jeho konec odpovídá zdroji."""
+        offset = target.size(part) or 0
+        if not offset or offset > size:
+            return 0
+        length = min(offset, RESUME_CHECK)
+        with open(local, "rb") as src:
+            src.seek(offset - length)
+            same = src.read(length) == target.read_range(part, offset - length, length)
+        progress.log(f"Navazuji {rel} od {offset} B" if same else
+                     f"{rel}: rozpracovaná kopie neodpovídá zdroji — začínám znovu")
+        return offset if same else 0
 
 
 def recover_interrupted() -> int:

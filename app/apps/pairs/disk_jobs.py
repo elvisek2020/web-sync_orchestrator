@@ -54,15 +54,29 @@ def _fits_free_space(items: list[Item], pair: dict) -> list[Item]:
     return selected
 
 
+def _rest_of_batch(items: list[Item], limit: int) -> list[Item]:
+    """Zbytek várky přerušené restartem: jen do její původní velikosti."""
+    rest = []
+    for item in items:
+        if item.src.size <= limit:
+            rest.append(item)
+            limit -= item.src.size
+    return rest
+
+
 def start(st: PairState) -> str:
     """Spustí přenos na disk; vrátí kód hlášky (disk_started = spuštěno)."""
+    resume = st.pair["disk_resume"]              # várka přerušená restartem aplikace (zbývající bajty)
     if not st.plan:
         return "no_plan"
     if not st.plan.on_disk:
         return "not_on_disk"
     if st.busy or st.transferring:
         return "transfer_busy"
-    if not st.plan.selected:
+    wanted = st.plan.selected if resume is None else _rest_of_batch(st.plan.selected, resume)
+    # várka se stihla celá, jen se nedopsal skript a .sync-plan → dokončit bez kopírování
+    finish_only = resume is not None and not wanted and bool(st.plan.comparison.ondisk)
+    if not wanted and not finish_only:
         return "disk_nothing"
     if transfer_runner.disk_running():
         return "disk_busy"
@@ -70,8 +84,8 @@ def start(st: PairState) -> str:
     problem = disk.disk_problem([], root)
     if problem:
         return problem
-    items = _fits_free_space(st.plan.selected, st.pair)
-    if not items:
+    items = _fits_free_space(wanted, st.pair)
+    if not items and not finish_only:
         return "disk_full"
     pair = st.pair
     started = transfer_runner.start_disk(
@@ -102,8 +116,9 @@ def enqueue_all() -> int:
 def start_next() -> int | None:
     """Spustí další pár z fronty, je-li disk volný. Vrátí id páru, který se spustil.
 
-    Pár, který se právě skenuje nebo přenáší, počká. Pár, který spustit nejde (disk plný, odpojený,
-    není co kopírovat…), z fronty vypadne a do karty Poslední přenos na disk se zapíše proč.
+    Dokud není disk připojený a zapisovatelný, fronta čeká. Pár, který se právě skenuje nebo přenáší, počká.
+    Pár, který spustit nejde (nevejde se, není co kopírovat…), z fronty vypadne a do karty Poslední přenos
+    na disk se zapíše proč.
     """
     with _start_lock:
         return _start_next()
@@ -113,14 +128,14 @@ def _start_next() -> int | None:
     if transfer_runner.disk_running():
         return None
     queue = pairs_db.disk_queue()
-    if not queue:
+    if not queue or disk.clean_problem():
         return None
     overview = load_overview()
     for pair in queue:
         st = overview.get(pair["id"])
         if st and (st.busy or st.transferring):
             continue
-        pairs_db.set_disk_queued(pair["id"], False)
+        pairs_db.dequeue(pair["id"], "disk")
         code = start(st) if st else "no_plan"
         if code == "disk_started":
             logger.info("Fronta na disk: spuštěn pár %s", pair["name"])

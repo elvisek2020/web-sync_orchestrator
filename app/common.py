@@ -42,6 +42,7 @@ FLASH_MESSAGES = {
     "disk_busy": ("error", "Na disk se právě kopíruje jiný pár — počkej na dokončení."),
     "disk_queued": ("success", "Pár zařazen do fronty — přenos na disk se spustí sám, jakmile se disk uvolní."),
     "disk_all_queued": ("success", "Přenos na disk spuštěn — páry s daty k přenosu poběží jeden po druhém."),
+    "disk_all_failed": ("error", "Přenos na disk se nespustil — důvod je uvedený u jednotlivých párů."),
     "disk_all_nothing": ("info", "Žádný zahrnutý pár nemá co kopírovat na disk."),
     "direct_all_queued": ("success", "Přímý přenos spuštěn — páry s daty k přenosu poběží jeden po druhém."),
     "direct_all_scheduled": ("success", "Přímý přenos všech párů naplánován — poběží v časovém okně."),
@@ -64,6 +65,7 @@ FLASH_MESSAGES = {
     "disk_clean_failed": ("error", "Některé soubory z disku nešly smazat — podrobnosti jsou v logu kontejneru."),
     "disk_full": ("error", "Na disku není dost volného místa — uvolni ho (třeba data z minulého kola), "
                            "nebo v Nastavení sniž kapacitu disku."),
+    "pair_active": ("error", "U páru právě běží sken nebo přenos — počkej na dokončení, nebo ho nejdřív zruš."),
     "host_in_use": ("error", "Host používá některý pár — nejdřív pár upravte nebo smažte."),
 }
 

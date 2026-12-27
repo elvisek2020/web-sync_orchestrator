@@ -1,6 +1,8 @@
 """Přehled — páry, stav skenů, co je k přenosu, kapacita disku."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse
 
@@ -39,6 +41,10 @@ def _render(request: Request):
         direct_all=direct_jobs.summary(direct_jobs.ready_pairs(ov)),
         direct_ready={st.pair["id"]: direct_jobs.summary([st]) for st in ov.pairs if direct_jobs.is_ready(st)},
         direct_running=transfer_runner.direct_running(),
+        disk_waiting=bool(disk.clean_problem()),
+        direct_retry={p["id"]: p["direct_queued"] for p in pairs_db.queue("direct")
+                      if p["direct_queued"] > datetime.now().isoformat()},
+        problems={st.pair["id"]: pairs_db.last_problem(st.pair["id"]) for st in ov.pairs if not st.transferring},
         chart=traffic.chart(request.cookies.get(CHART_COOKIE, "")) if not partial and traffic.has_data() else None,
     ))
 
@@ -63,6 +69,8 @@ def disk_all():
         return redirect("/", problem)
     if not disk_jobs.enqueue_all():
         return redirect("/", "disk_all_nothing")
+    if not transfer_runner.disk_running() and not pairs_db.disk_queue():
+        return redirect("/", "disk_all_failed")     # nic se nespustilo — důvod je u jednotlivých párů
     return redirect("/", "disk_all_queued")
 
 

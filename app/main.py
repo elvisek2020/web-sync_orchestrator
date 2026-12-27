@@ -16,11 +16,13 @@ from sqlalchemy import text
 from app.apps.overview.routers import router as overview_router
 from app.apps.pairs.routers import router as pairs_router
 from app.apps.settings.routers import router as settings_router
+from app.apps.pairs import db as pairs_db
 from app.config import STATIC_DIR, settings
 from app.db import DatabaseSetupError, get_engine, init_db
 from app.scan.runner import recover_interrupted
 from app.transfer import traffic
 from app.transfer.runner import recover_interrupted as recover_interrupted_transfers
+from app.transfer.runner import transfer_runner
 from app.transfer.scheduler import scheduler
 
 logging.basicConfig(
@@ -44,7 +46,10 @@ async def lifespan(_app: FastAPI):
         logger.warning("Po restartu označeno %d nedokončených skenů jako selhané.", interrupted)
     interrupted = recover_interrupted_transfers()
     if interrupted:
-        logger.warning("Po restartu označeno %d nedokončených přenosů jako selhané.", interrupted)
+        logger.warning("Po restartu: %d přerušených přenosů se zařadilo zpět do fronty.", interrupted)
+    fixed = pairs_db.rebuild_keys()
+    if fixed:
+        logger.info("Opraveny názvy %d souborů v uložených skenech.", fixed)
     try:
         filled = traffic.backfill()
         if filled:
@@ -54,6 +59,7 @@ async def lifespan(_app: FastAPI):
     scheduler.start()
     yield
     scheduler.stop()
+    transfer_runner.save_all()
 
 
 app = FastAPI(title=settings.app_name, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

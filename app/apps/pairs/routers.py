@@ -147,6 +147,7 @@ def _disk_queue_ctx(pair_id: int) -> dict:
     return {
         "disk_other": other,
         "disk_queue_pos": next((n for n, p in enumerate(queue, 1) if p["id"] == pair_id), 0),
+        "disk_waiting": bool(queue and disk.clean_problem()),
         "disk_queue_others": sum(1 for p in queue if p["id"] != pair_id),
         "direct_queue_pos": next((n for n, p in enumerate(pairs_db.queue("direct"), 1) if p["id"] == pair_id), 0),
     }
@@ -291,13 +292,13 @@ def _queue_poll(pair_id: int, kind: str):
 
 @router.post("/pary/{pair_id:int}/primy-prenos/z-fronty")
 def unqueue_direct(pair_id: int):
-    pairs_db.set_queued(pair_id, "direct", False)
+    pairs_db.dequeue(pair_id, "direct")
     return redirect(f"/pary/{pair_id}", "direct_unqueued")
 
 
 @router.post("/pary/{pair_id:int}/prenos-na-disk/z-fronty")
 def unqueue_disk(pair_id: int):
-    pairs_db.set_disk_queued(pair_id, False)
+    pairs_db.dequeue(pair_id, "disk")
     return redirect(f"/pary/{pair_id}", "disk_unqueued")
 
 

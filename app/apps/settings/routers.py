@@ -225,6 +225,10 @@ def _parse_pair_form(form: dict) -> tuple[dict | None, str | None]:
     return data, None
 
 
+def _pair_active(pair_id: int) -> bool:
+    return runner.pair_running(pair_id) or transfer_runner.active(pair_id) is not None
+
+
 @router.post("/nastaveni/pary")
 @router.post("/nastaveni/pary/{pair_id:int}")
 def save_pair(
@@ -244,6 +248,8 @@ def save_pair(
         clash = db.query_one("SELECT id FROM pairs WHERE name = :n AND id <> :id", {"n": data["name"], "id": pair_id or 0})
         if clash:
             error = "Pár s tímto názvem už existuje."
+    if not error and pair and any(pair[k] != v for k, v in data.items()) and _pair_active(pair_id):
+        error = "U páru právě běží sken nebo přenos — počkej na dokončení, nebo ho nejdřív zruš."
     if error:
         return _pair_form_ctx(request, pair, form, error)
     pairs_db.save_pair(pair_id, data)
@@ -252,6 +258,8 @@ def save_pair(
 
 @router.post("/nastaveni/pary/{pair_id:int}/smazat")
 def delete_pair(pair_id: int):
+    if _pair_active(pair_id):
+        return redirect("/nastaveni", "pair_active")
     pairs_db.delete_pair(pair_id)
     return redirect("/nastaveni", "deleted")
 
@@ -417,10 +425,15 @@ def save_host(
         clash = db.query_one("SELECT id FROM hosts WHERE name = :n AND id <> :id", {"n": data["name"], "id": host_id or 0})
         if clash:
             error = "Host s tímto názvem už existuje."
+    moved = bool(not error and existing and (existing["host"], existing["port"]) != (data["host"], data["port"]))
+    if moved and any(_pair_active(p["id"]) for p in pairs_db.pairs_of_host(host_id)):
+        error = "U páru na tomto hostu právě běží sken nebo přenos — počkej na dokončení, nebo ho nejdřív zruš."
     if error:
         return _host_form_ctx(request, existing, form, error)
     new_password = None if (existing and keep_password and not password) else password
     settings_db.save_host(host_id, password=new_password, **data)
+    if moved:
+        pairs_db.forget_host_scans(host_id)
     return redirect("/nastaveni", "saved")
 
 

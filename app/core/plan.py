@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 from .excludes import Excluder
-from .keys import FileRec, has_bad_encoding
+from .keys import FileRec, has_bad_encoding, repaired_key
 
 MISSING = "missing"
 CONFLICT = "conflict"
@@ -73,7 +73,7 @@ def exfat_problem(path: str) -> str | None:
     return None
 
 
-def _index(files: Iterable[FileRec], excluder: Excluder, side_label: str, problems: list[Item]) -> tuple[dict[str, FileRec], int]:
+def _index(files: Iterable[FileRec], excluder: Excluder, side_label: str, problems: list[Item]) -> tuple[dict[str, FileRec], int, dict[str, list[FileRec]]]:
     by_key: dict[str, FileRec] = {}
     collisions: dict[str, list[FileRec]] = {}
     excluded = 0
@@ -96,7 +96,7 @@ def _index(files: Iterable[FileRec], excluder: Excluder, side_label: str, proble
                 src=rec if is_src else None, tgt=None if is_src else rec,
                 problem=f"Kolize názvů ({side_label}): {len(recs)} soubory se po normalizaci jmenují stejně",
             ))
-    return by_key, excluded
+    return by_key, excluded, collisions
 
 
 def compare(source: Iterable[FileRec], target: Iterable[FileRec], excluder: Excluder,
@@ -106,15 +106,26 @@ def compare(source: Iterable[FileRec], target: Iterable[FileRec], excluder: Excl
     direct = direct or set()
     ondisk = ondisk or set()
     cmp = Comparison()
-    src, ex_s = _index(source, excluder, "zdroj", cmp.problems)
-    tgt, ex_t = _index(target, excluder, "cíl", cmp.problems)
+    src, ex_s, clash_s = _index(source, excluder, "zdroj", cmp.problems)
+    tgt, ex_t, clash_t = _index(target, excluder, "cíl", cmp.problems)
     cmp.excluded_count = ex_s + ex_t
     cmp.source_count, cmp.source_size = len(src), sum(r.size for r in src.values())
     cmp.target_count, cmp.target_size = len(tgt), sum(r.size for r in tgt.values())
 
+    # Názvy, které NAS2 vrátil dvojitě kódované: spárovat jen s existujícím protějškem na zdroji.
+    for key in [k for k in tgt if k not in src and not k.isascii()]:
+        fixed = repaired_key(key)
+        if fixed != key and fixed not in tgt and (fixed in src or fixed in clash_s):
+            tgt[fixed] = tgt.pop(key)
+
     items: list[Item] = []
-    for key in sorted(src.keys() | tgt.keys()):
+    for key in sorted((src.keys() | tgt.keys()) - clash_s.keys()):
         s, t = src.get(key), tgt.get(key)
+        if key in clash_t:
+            # Na cíli je název dvakrát (třeba NFC i NFD po přerušeném kopírování): nic se nemaže, ale jediný
+            # soubor na zdroji se přenese, dokud na cíli není aspoň jedna kopie správné velikosti.
+            t = next((r for r in clash_t[key] if r.size == s.size),
+                     next((r for r in clash_t[key] if r.path == s.path), None))
         if s is not None and t is not None:
             if s.size == t.size:
                 cmp.same_count += 1
@@ -126,6 +137,10 @@ def compare(source: Iterable[FileRec], target: Iterable[FileRec], excluder: Excl
         elif s is not None:
             item = Item(key, MISSING, s, None)
         else:
+            fixed = key if key.isascii() else repaired_key(key)
+            if fixed != key and excluder.excluded(fixed):
+                cmp.excluded_count += 1              # vzor k vynechání platí i na dvojitě kódovaný název
+                continue
             item = Item(key, EXTRA, None, t)
         if has_bad_encoding(key):
             item.problem = "Název souboru není platné UTF-8"
